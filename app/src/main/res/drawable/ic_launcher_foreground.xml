@@ -1,0 +1,41 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer vinyl ring -->
+    <path
+        android:fillColor="#111726"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="3"
+        android:pathData="M54,20 A34,34 0 1,0 54,88 A34,34 0 1,0 54,20 Z" />
+    <!-- Neon accent arc -->
+    <path
+        android:strokeColor="#FF5E3A"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M54,26 A28,28 0 0,1 82,54" />
+    <path
+        android:strokeColor="#A855F7"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,82 A28,28 0 0,1 26,54" />
+    <!-- Inner grooves -->
+    <path
+        android:strokeColor="#27324D"
+        android:strokeWidth="1.5"
+        android:pathData="M54,32 A22,22 0 1,0 54,76 A22,22 0 1,0 54,32 Z" />
+    <!-- Center glowing core -->
+    <path
+        android:fillColor="#A855F7"
+        android:pathData="M54,44 A10,10 0 1,0 54,64 A10,10 0 1,0 54,44 Z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M54,49 A5,5 0 1,0 54,59 A5,5 0 1,0 54,49 Z" />
+    <!-- Tonearm hint -->
+    <path
+        android:strokeColor="#E2E8F0"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M78,30 L68,58" />
+</vector>

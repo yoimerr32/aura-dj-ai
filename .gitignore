@@ -9,4 +9,5 @@
 .externalNativeBuild
 .cxx
 *.apk
+!releases/*.apk
 *.aab

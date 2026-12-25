@@ -5,27 +5,35 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+/**
+ * Mature Studio Hardware Palette (Obsidian Graphite & Precision OLED)
+ * Inspired by Pioneer CDJ-3000 / DJM-A9 / Logic Pro — high contrast, restrained accents, zero visual noise.
+ */
 object AuraColors {
-    val BgDeep = Color(0xFF07090E)
-    val SurfaceDark = Color(0xFF0F131E)
-    val SurfaceCard = Color(0xFF151B2A)
-    val SurfaceElevated = Color(0xFF1D2538)
-    val BorderSubtle = Color(0xFF28334D)
+    val BgDeep = Color(0xFF090A0E)
+    val SurfaceDark = Color(0xFF101218)
+    val SurfaceCard = Color(0xFF151820)
+    val SurfaceElevated = Color(0xFF1D212C)
+    val BorderSubtle = Color(0xFF282D3B)
+    val BorderActive = Color(0xFF3A4256)
 
-    val DeckACyan = Color(0xFF00E5FF)
-    val DeckACyanDim = Color(0xFF0B3A47)
-    val DeckBCoral = Color(0xFFFF5E3A)
-    val DeckBCoralDim = Color(0xFF4A2018)
+    // Functional Deck & Engine Accents (restrained, high-legibility)
+    val DeckACyan = Color(0xFF38BDF8)      // Glacier Blue (Deck A)
+    val DeckACyanDim = Color(0xFF122838)
+    val DeckBCoral = Color(0xFFF59E0B)     // Warm Amber Copper (Deck B)
+    val DeckBCoralDim = Color(0xFF332510)
+    val AuxTeal = Color(0xFF2DD4BF)        // Studio Teal (Aux Deck C)
+    val AuxTealDim = Color(0xFF102A28)
 
-    val AiViolet = Color(0xFFA855F7)
-    val AiVioletDim = Color(0xFF331B4F)
-    val SyncEmerald = Color(0xFF10B981)
-    val WarnAmber = Color(0xFFF59E0B)
-    val PeakRed = Color(0xFFEF4444)
+    val AiViolet = Color(0xFF818CF8)       // Electric Indigo (AI Status)
+    val AiVioletDim = Color(0xFF1F2242)
+    val SyncEmerald = Color(0xFF34D399)    // Precision Mint (Sync / Play)
+    val WarnAmber = Color(0xFFFBBF24)
+    val PeakRed = Color(0xFFF43F5E)        // Clean Crimson (Kill / Clip)
 
-    val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val TextPrimary = Color(0xFFF4F6FA)
+    val TextSecondary = Color(0xFF98A2B3)
+    val TextMuted = Color(0xFF667085)
 }
 
 private val AuraDarkScheme = darkColorScheme(
@@ -37,7 +45,7 @@ private val AuraDarkScheme = darkColorScheme(
     surfaceVariant = AuraColors.SurfaceCard,
     onPrimary = Color.White,
     onSecondary = Color.Black,
-    onTertiary = Color.White,
+    onTertiary = Color.Black,
     onBackground = AuraColors.TextPrimary,
     onSurface = AuraColors.TextPrimary,
     onSurfaceVariant = AuraColors.TextSecondary,

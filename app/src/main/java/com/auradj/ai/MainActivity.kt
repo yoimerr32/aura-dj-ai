@@ -27,9 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -82,22 +81,16 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
     val context = LocalContext.current
     var showLibrary by rememberSaveable { mutableStateOf(false) }
 
-    // SAF Multi-File Picker (works on ALL Android versions without needing broad storage permissions)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importLocalUris(uris)
-        }
+        if (uris.isNotEmpty()) viewModel.importLocalUris(uris)
     }
 
-    // Runtime permission launcher for MediaStore device scanner
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            viewModel.scanDeviceMusicLibrary()
-        }
+        if (granted) viewModel.scanDeviceMusicLibrary()
     }
 
     fun triggerScanDevice() {
@@ -117,10 +110,9 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
         filePickerLauncher.launch(arrayOf("audio/*"))
     }
 
-    // Auto-dismiss info toast banner after 4 seconds
     LaunchedEffect(state.statusBanner) {
         if (state.statusBanner != null) {
-            delay(4200)
+            delay(4000)
             viewModel.clearBanner()
         }
     }
@@ -135,15 +127,14 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
             val isLandscape = maxWidth >= 660.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Club Header & Mode Switcher (AUTO-DJ IA | DJ PRO + IA)
-                AuraTopBar(
+                StudioTopBar(
                     mode = state.mode,
                     masterBpm = state.masterBpm,
+                    userTrackCount = state.userLibrary.size,
                     onModeSelected = { viewModel.setAppMode(it) },
                     onOpenLibrary = { showLibrary = true }
                 )
 
-                // Adaptive Screen Content
                 Box(modifier = Modifier.weight(1f)) {
                     when (state.mode) {
                         AppMode.AUTO_DJ -> AutoDjScreen(
@@ -151,7 +142,8 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
                             viewModel = viewModel,
                             isLandscape = isLandscape,
                             onOpenLibrary = { showLibrary = true },
-                            onImportFiles = { triggerImportFiles() }
+                            onImportFiles = { triggerImportFiles() },
+                            onScanDevice = { triggerScanDevice() }
                         )
                         AppMode.PRO_DJ -> ProDjScreen(
                             state = state,
@@ -164,7 +156,6 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
             }
         }
 
-        // Library & Queue Bottom Sheet Overlay
         if (showLibrary) {
             LibraryOverlay(
                 state = state,
@@ -175,7 +166,6 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
             )
         }
 
-        // Status Banner Toast
         state.statusBanner?.let { msg ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -183,52 +173,42 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 56.dp, start = 16.dp, end = 16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xEE182034))
-                    .border(1.dp, AuraColors.DeckACyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xF2151820))
+                    .border(1.dp, AuraColors.BorderActive, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
-                Text(
-                    text = msg,
-                    color = AuraColors.TextPrimary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+                Text(msg, color = AuraColors.TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.width(8.dp))
                 Icon(
                     Icons.Rounded.Close,
                     contentDescription = null,
                     tint = AuraColors.TextMuted,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { viewModel.clearBanner() }
+                    modifier = Modifier.size(16.dp).clickable { viewModel.clearBanner() }
                 )
             }
         }
 
-        // Loading / Analyzing Overlay
         if (state.isLoading) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.72f))
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f))
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(AuraColors.SurfaceCard)
-                        .border(1.dp, AuraColors.AiViolet, RoundedCornerShape(16.dp))
+                        .border(1.dp, AuraColors.BorderActive, RoundedCornerShape(12.dp))
                         .padding(24.dp)
                 ) {
-                    CircularProgressIndicator(color = AuraColors.AiViolet)
+                    CircularProgressIndicator(color = AuraColors.AiViolet, strokeWidth = 2.5.dp)
                     Text(
-                        text = state.loadingMessage.ifBlank { "Procesando audio..." },
+                        text = state.loadingMessage.ifBlank { "Analizando pista..." },
                         color = AuraColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -237,9 +217,10 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
 }
 
 @Composable
-private fun AuraTopBar(
+private fun StudioTopBar(
     mode: AppMode,
     masterBpm: Float,
+    userTrackCount: Int,
     onModeSelected: (AppMode) -> Unit,
     onOpenLibrary: () -> Unit
 ) {
@@ -248,114 +229,68 @@ private fun AuraTopBar(
             .fillMaxWidth()
             .background(AuraColors.SurfaceDark)
             .border(0.5.dp, AuraColors.BorderSubtle)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Brand Logo
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(
-                Icons.Rounded.Equalizer,
-                contentDescription = null,
-                tint = AuraColors.DeckACyan,
-                modifier = Modifier.size(18.dp)
-            )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = AuraColors.DeckACyan, modifier = Modifier.size(18.dp))
             Column {
-                Text(
-                    text = "AURA DJ",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "${"%.1f".format(masterBpm)} BPM",
-                    color = AuraColors.SyncEmerald,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("AURA", color = AuraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.2.sp)
+                Text("${"%.1f".format(masterBpm)} BPM", color = AuraColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
             }
         }
 
-        // Segmented Mode Toggle: AUTO-DJ IA | DJ PRO + IA
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(AuraColors.BgDeep)
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0A0C11))
+                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
                 .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            ModePill(
-                label = "AUTO-DJ IA",
-                selected = mode == AppMode.AUTO_DJ,
-                accent = AuraColors.AiViolet,
-                onClick = { onModeSelected(AppMode.AUTO_DJ) }
-            )
-            ModePill(
-                label = "DJ PRO + IA",
-                selected = mode == AppMode.PRO_DJ,
-                accent = AuraColors.DeckACyan,
-                onClick = { onModeSelected(AppMode.PRO_DJ) }
-            )
+            StudioModePill("AUTO", mode == AppMode.AUTO_DJ) { onModeSelected(AppMode.AUTO_DJ) }
+            StudioModePill("PRO", mode == AppMode.PRO_DJ) { onModeSelected(AppMode.PRO_DJ) }
         }
 
-        // Library Quick Access Button
-        Box(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(7.dp))
                 .background(AuraColors.SurfaceElevated)
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
+                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(7.dp))
                 .clickable(onClick = onOpenLibrary)
-                .padding(horizontal = 9.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(
-                    Icons.Rounded.LibraryMusic,
-                    contentDescription = "Biblioteca",
-                    tint = AuraColors.DeckACyan,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text("Tracks", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
+            Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = AuraColors.TextPrimary, modifier = Modifier.size(14.dp))
+            Text(
+                text = if (userTrackCount > 0) "$userTrackCount" else "Música",
+                color = AuraColors.TextPrimary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = if (userTrackCount > 0) FontFamily.Monospace else FontFamily.Default
+            )
         }
     }
 }
 
 @Composable
-private fun ModePill(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+private fun StudioModePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (selected) accent else Color.Transparent)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (selected) AuraColors.SurfaceElevated else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 14.dp, vertical = 5.dp)
     ) {
-        if (selected) {
-            Icon(
-                Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = if (accent == AuraColors.DeckACyan) Color.Black else Color.White,
-                modifier = Modifier.size(12.dp)
-            )
-        }
         Text(
             text = label,
-            color = when {
-                selected && accent == AuraColors.DeckACyan -> Color.Black
-                selected -> Color.White
-                else -> AuraColors.TextSecondary
-            },
+            color = if (selected) AuraColors.TextPrimary else AuraColors.TextMuted,
             fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            letterSpacing = 1.sp
         )
     }
 }

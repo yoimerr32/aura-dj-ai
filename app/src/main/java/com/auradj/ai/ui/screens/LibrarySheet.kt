@@ -57,7 +57,8 @@ fun LibraryOverlay(
     onScanDevice: () -> Unit,
     onClose: () -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) } // 0 = Biblioteca, 1 = Cola Auto-DJ
+    // 0 = Mi Música, 1 = Cola, 2 = Pruebas (Demos aisladas!)
+    var tab by remember { mutableIntStateOf(0) }
     val masterTrack = if (state.autoDj.masterDeck == DeckId.A) state.deckA.track else state.deckB.track
 
     Box(
@@ -71,123 +72,112 @@ fun LibraryOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 .background(AuraColors.SurfaceDark)
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 .clickable(enabled = false) {}
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = AuraColors.DeckACyan)
-                    Text(
-                        text = "BIBLIOTECA & COLA IA",
-                        color = AuraColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = AuraColors.DeckACyan, modifier = Modifier.size(18.dp))
+                    Text("BIBLIOTECA", color = AuraColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
                 IconButton(onClick = onClose) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cerrar", tint = AuraColors.TextSecondary)
                 }
             }
 
-            // Action Buttons: Import MP3/WAV, Scan Phone, Harmonic Sort
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ActionChip(
-                    icon = Icons.Rounded.FolderOpen,
-                    label = "Importar MP3/WAV",
-                    bg = AuraColors.DeckACyanDim,
-                    fg = AuraColors.DeckACyan,
-                    onClick = onImportFiles,
-                    modifier = Modifier.weight(1f)
-                )
-                ActionChip(
-                    icon = Icons.Rounded.PhoneAndroid,
-                    label = "Escanear Celular",
-                    bg = AuraColors.AiVioletDim,
-                    fg = Color.White,
-                    onClick = onScanDevice,
-                    modifier = Modifier.weight(1f)
-                )
-                ActionChip(
-                    icon = Icons.Rounded.Shuffle,
-                    label = "Orden IA",
-                    bg = AuraColors.SurfaceElevated,
-                    fg = AuraColors.SyncEmerald,
-                    onClick = { viewModel.sortQueueHarmonically() },
-                    modifier = Modifier.weight(0.75f)
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LibraryActionPill(Icons.Rounded.FolderOpen, "Importar MP3/WAV", AuraColors.TextPrimary, Color.Black, onImportFiles, Modifier.weight(1f))
+                LibraryActionPill(Icons.Rounded.PhoneAndroid, "Escanear celular", AuraColors.SurfaceElevated, AuraColors.TextPrimary, onScanDevice, Modifier.weight(1f))
+                LibraryActionPill(Icons.Rounded.Shuffle, "Armónico", AuraColors.SurfaceElevated, AuraColors.SyncEmerald, { viewModel.sortQueueHarmonically() }, Modifier.weight(0.75f))
             }
 
-            // Tabs
+            // 3 Strict Tabs: User Music | Queue | Isolated Demos
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AuraColors.BgDeep)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF0A0C11))
+                    .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
                     .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                listOf("Biblioteca (${state.library.size})", "Cola Auto-DJ (${state.queue.size})").forEachIndexed { idx, title ->
+                listOf(
+                    "Mi Música (${state.userLibrary.size})",
+                    "Cola (${state.queue.size})",
+                    "Pruebas (${state.demoLibrary.size})"
+                ).forEachIndexed { idx, title ->
+                    val sel = tab == idx
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (tab == idx) AuraColors.SurfaceElevated else Color.Transparent)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (sel) AuraColors.SurfaceElevated else Color.Transparent)
                             .clickable { tab = idx }
                             .padding(vertical = 8.dp)
                     ) {
                         Text(
                             text = title,
-                            color = if (tab == idx) Color.White else AuraColors.TextMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            color = if (sel) AuraColors.TextPrimary else AuraColors.TextMuted,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
             }
 
-            val itemsList = if (tab == 0) state.library else state.queue
+            val itemsList = when (tab) {
+                0 -> state.userLibrary
+                1 -> state.queue
+                else -> state.demoLibrary
+            }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(itemsList, key = { "${tab}_${it.id}" }) { track ->
-                    LibraryTrackRow(
-                        track = track,
-                        masterTrack = masterTrack,
-                        isQueueTab = tab == 1,
-                        onLoadA = {
-                            viewModel.loadTrackToDeck(track, DeckId.A)
-                            onClose()
-                        },
-                        onLoadB = {
-                            viewModel.loadTrackToDeck(track, DeckId.B)
-                            onClose()
-                        },
-                        onLoadC = {
-                            viewModel.loadTrackToDeck(track, DeckId.C)
-                            onClose()
-                        },
-                        onQueueAction = {
-                            if (tab == 1) viewModel.removeFromQueue(track.id)
-                            else viewModel.addToQueue(track)
-                        }
+            if (tab == 2) {
+                Text(
+                    text = "Las pistas de prueba están aisladas y nunca se mezclan automáticamente con tu música real.",
+                    color = AuraColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            if (itemsList.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) {
+                    Text(
+                        text = if (tab == 0) "Aún no has importado canciones locales.\nUsa 'Importar MP3/WAV' o 'Escanear celular'." else "Cola vacía.",
+                        color = AuraColors.TextMuted,
+                        fontSize = 12.sp
                     )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(itemsList, key = { "${tab}_${it.id}" }) { track ->
+                        LibraryTrackRow(
+                            track = track,
+                            masterTrack = masterTrack,
+                            isQueueTab = tab == 1,
+                            onLoadA = { viewModel.loadTrackToDeck(track, DeckId.A); onClose() },
+                            onLoadB = { viewModel.loadTrackToDeck(track, DeckId.B); onClose() },
+                            onLoadC = { viewModel.loadTrackToDeck(track, DeckId.C); onClose() },
+                            onQueueAction = {
+                                if (tab == 1) viewModel.removeFromQueue(track.id)
+                                else viewModel.addToQueue(track)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -195,7 +185,7 @@ fun LibraryOverlay(
 }
 
 @Composable
-private fun ActionChip(
+private fun LibraryActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     bg: Color,
@@ -208,21 +198,14 @@ private fun ActionChip(
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .height(36.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(4.dp))
-        Text(
-            text = label,
-            color = fg,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -245,39 +228,24 @@ private fun LibraryTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(AuraColors.SurfaceCard)
-            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = track.title,
-                    color = AuraColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (track.isDemo) {
-                    Text(
-                        text = "DEMO",
-                        color = AuraColors.DeckACyan,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(AuraColors.DeckACyanDim)
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
             Text(
-                text = "${track.artist} • ${"%.1f".format(track.bpm)} BPM • ${track.camelotKey} • ${formatTimeMs(track.durationMs)}",
+                text = track.title,
+                color = AuraColors.TextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${track.artist}  •  ${"%.1f".format(track.bpm)} BPM  •  ${track.camelotKey}  •  ${formatTimeMs(track.durationMs)}",
                 color = AuraColors.TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -285,53 +253,38 @@ private fun LibraryTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             if (compat != null) {
-                val badgeColor = when {
-                    compat.first >= 85 -> AuraColors.SyncEmerald
-                    compat.first >= 70 -> AuraColors.WarnAmber
-                    else -> AuraColors.TextMuted
-                }
                 Text(
-                    text = "IA ${compat.first}% • ${compat.second}",
-                    color = badgeColor,
+                    text = "Match ${compat.first}%  •  ${compat.second}",
+                    color = if (compat.first >= 82) AuraColors.SyncEmerald else AuraColors.TextMuted,
                     fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            SmallDeckButton("A", AuraColors.DeckACyan, onLoadA)
-            SmallDeckButton("B", AuraColors.DeckBCoral, onLoadB)
-            SmallDeckButton("C", AuraColors.SyncEmerald, onLoadC)
-            SmallDeckButton(
-                label = if (isQueueTab) "✕" else "+Q",
-                color = if (isQueueTab) AuraColors.PeakRed else AuraColors.AiViolet,
-                onClick = onQueueAction
-            )
+            DeckLoadChip("A", AuraColors.DeckACyan, onLoadA)
+            DeckLoadChip("B", AuraColors.DeckBCoral, onLoadB)
+            DeckLoadChip("C", AuraColors.AuxTeal, onLoadC)
+            DeckLoadChip(if (isQueueTab) "−" else "+", if (isQueueTab) AuraColors.PeakRed else AuraColors.AiViolet, onQueueAction)
         }
     }
 }
 
 @Composable
-private fun SmallDeckButton(label: String, color: Color, onClick: () -> Unit) {
+private fun DeckLoadChip(label: String, color: Color, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(width = 32.dp, height = 30.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(color.copy(alpha = 0.2f))
-            .border(1.dp, color.copy(alpha = 0.75f), RoundedCornerShape(7.dp))
+            .size(width = 30.dp, height = 28.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0C0E14))
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
     ) {
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+        Text(label, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
     }
 }

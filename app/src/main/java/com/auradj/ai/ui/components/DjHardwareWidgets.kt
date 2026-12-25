@@ -57,10 +57,7 @@ fun formatTimeMs(ms: Long): String {
 }
 
 /**
- * Pioneer/Rekordbox-inspired 3-band RGB waveform with:
- * - Colored song anatomy strip along the top (INTRO / VOCAL / DROP / CALMITA / GROOVE / OUTRO)
- * - Glowing AI Planned Mix-Point marker showing exact point chosen by AURA AI
- * - Touch-to-seek, active loop region, and Hot Cue pins
+ * Precision 3-Band Studio Waveform with subtle song-section strip and AI mix-point line.
  */
 @Composable
 fun RgbWaveformView(
@@ -76,135 +73,121 @@ fun RgbWaveformView(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF0A0D16))
-            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0C0E14))
+            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(6.dp))
             .pointerInput(deck.deckId, deck.durationMs) {
                 detectTapGestures { offset ->
-                    if (size.width > 0) {
-                        onSeekFraction((offset.x / size.width).coerceIn(0f, 1f))
-                    }
+                    if (size.width > 0) onSeekFraction((offset.x / size.width).coerceIn(0f, 1f))
                 }
             }
             .pointerInput(deck.deckId, deck.durationMs) {
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
-                    if (size.width > 0) {
-                        onSeekFraction((change.position.x / size.width).coerceIn(0f, 1f))
-                    }
+                    if (size.width > 0) onSeekFraction((change.position.x / size.width).coerceIn(0f, 1f))
                 }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val sectionStripH = 4.dp.toPx()
-            val centerY = sectionStripH + (h - sectionStripH) * 0.5f
+            val stripH = 2.5.dp.toPx()
+            val centerY = stripH + (h - stripH) * 0.5f
 
-            // Top song anatomy section color bar (Intro / Vocal / Drop / Calmita / Groove / Outro)
+            // Subtle section structure hairline at top
             if (track != null && deck.durationMs > 0L) {
                 for (sec in track.sections) {
                     val sx = (sec.startMs.toFloat() / deck.durationMs) * w
                     val ex = (sec.endMs.toFloat() / deck.durationMs) * w
                     drawRect(
-                        color = Color(sec.type.colorHex).copy(alpha = 0.85f),
+                        color = Color(sec.type.colorHex).copy(alpha = 0.65f),
                         topLeft = Offset(sx, 0f),
-                        size = Size((ex - sx - 1f).coerceAtLeast(1f), sectionStripH)
+                        size = Size((ex - sx - 1.5f).coerceAtLeast(1f), stripH)
                     )
                 }
             }
 
-            // Center axis
+            // Center line
             drawLine(
-                color = Color(0xFF1F283D),
+                color = Color(0xFF1D2230),
                 start = Offset(0f, centerY),
                 end = Offset(w, centerY),
                 strokeWidth = 1f
             )
 
-            // Active loop highlight
+            // Active loop window
             if (deck.loopActive && deck.durationMs > 0L) {
                 val loopStartX = (deck.loopStartMs.toFloat() / deck.durationMs) * w
                 val loopEndX = (deck.loopEndMs.toFloat() / deck.durationMs) * w
                 drawRect(
-                    color = AuraColors.SyncEmerald.copy(alpha = 0.24f),
-                    topLeft = Offset(loopStartX, sectionStripH),
-                    size = Size((loopEndX - loopStartX).coerceAtLeast(2f), h - sectionStripH)
+                    color = AuraColors.SyncEmerald.copy(alpha = 0.18f),
+                    topLeft = Offset(loopStartX, stripH),
+                    size = Size((loopEndX - loopStartX).coerceAtLeast(2f), h - stripH)
                 )
             }
 
-            // 3-Band RGB Waveform Columns
+            // Waveform bars (clean high-resolution frequency coloring)
             if (waveform.isNotEmpty()) {
                 val n = waveform.size
                 val colW = w / n.toFloat()
-                val barW = (colW * 0.78f).coerceAtLeast(1.2f)
-                val maxAmp = (h - sectionStripH) * 0.46f
+                val barW = (colW * 0.72f).coerceAtLeast(1.1f)
+                val maxAmp = (h - stripH) * 0.44f
 
                 for (i in 0 until n) {
                     val col = waveform[i]
                     val x = i * colW
                     val frac = i.toFloat() / n.toFloat()
-                    val playedAlpha = if (frac <= progress) 0.38f else 0.96f
+                    val alpha = if (frac <= progress) 0.34f else 0.92f
 
                     val lowH = col.low * maxAmp
                     drawLine(
-                        color = Color(0xFFFF4D4F).copy(alpha = playedAlpha * 0.86f),
+                        color = accentColor.copy(alpha = alpha * 0.55f),
                         start = Offset(x, centerY - lowH),
                         end = Offset(x, centerY + lowH),
                         strokeWidth = barW
                     )
                     val midH = col.mid * maxAmp * 0.78f
                     drawLine(
-                        color = accentColor.copy(alpha = playedAlpha * 0.90f),
+                        color = accentColor.copy(alpha = alpha * 0.92f),
                         start = Offset(x, centerY - midH),
                         end = Offset(x, centerY + midH),
-                        strokeWidth = barW * 0.82f
+                        strokeWidth = barW * 0.76f
                     )
-                    val highH = col.high * maxAmp * 0.48f
+                    val hiH = col.high * maxAmp * 0.44f
                     drawLine(
-                        color = Color(0xFFE0F2FE).copy(alpha = playedAlpha * 0.80f),
-                        start = Offset(x, centerY - highH),
-                        end = Offset(x, centerY + highH),
-                        strokeWidth = barW * 0.55f
+                        color = Color(0xFFE2E8F0).copy(alpha = alpha * 0.65f),
+                        start = Offset(x, centerY - hiH),
+                        end = Offset(x, centerY + hiH),
+                        strokeWidth = barW * 0.45f
                     )
                 }
             }
 
-            // AI Planned Mix-Point Glowing Laser Line
+            // AI planned transition cue marker
             if (plannedMixMs != null && deck.durationMs > 0L && plannedMixMs > 0L) {
                 val mixX = (plannedMixMs.toFloat() / deck.durationMs).coerceIn(0f, 1f) * w
                 drawLine(
-                    color = AuraColors.AiViolet,
+                    color = AuraColors.AiViolet.copy(alpha = 0.85f),
                     start = Offset(mixX, 0f),
                     end = Offset(mixX, h),
-                    strokeWidth = 2.6f
-                )
-                drawCircle(
-                    color = AuraColors.AiViolet,
-                    radius = 4.5f,
-                    center = Offset(mixX, h - 5f)
+                    strokeWidth = 1.8f
                 )
             }
 
-            // Playhead
+            // Crisp playhead needle
             val playX = progress * w
             drawLine(
                 color = Color.White,
                 start = Offset(playX, 0f),
                 end = Offset(playX, h),
-                strokeWidth = 2.4f
-            )
-            drawCircle(
-                color = accentColor,
-                radius = 4f,
-                center = Offset(playX, sectionStripH + 2f)
+                strokeWidth = 2f
             )
         }
     }
 }
 
 /**
- * Live 3-Stem Isolation Pads (VOCAL / INST / BEAT) reflecting both manual taps and real-time AI stem moves!
+ * Refined hardware-style Stem Isolation toggles (VOCAL / INST / BEAT).
  */
 @Composable
 fun StemControlRow(
@@ -212,80 +195,73 @@ fun StemControlRow(
     onToggleVocal: () -> Unit,
     onToggleMelody: () -> Unit,
     onToggleBeat: () -> Unit,
-    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        StemPill(
-            label = if (compact) "VOZ" else "VOCAL",
-            level = deck.stemVocal,
-            activeColor = AuraColors.AiViolet,
-            onClick = onToggleVocal,
-            modifier = Modifier.weight(1f)
-        )
-        StemPill(
-            label = if (compact) "INST" else "MELODY",
-            level = deck.stemMelody,
-            activeColor = AuraColors.DeckACyan,
-            onClick = onToggleMelody,
-            modifier = Modifier.weight(1f)
-        )
-        StemPill(
-            label = "BEAT",
-            level = deck.stemBeat,
-            activeColor = AuraColors.DeckBCoral,
-            onClick = onToggleBeat,
-            modifier = Modifier.weight(1f)
-        )
+        StemHardwareButton("VOCAL", deck.stemVocal, AuraColors.AiViolet, onToggleVocal, Modifier.weight(1f))
+        StemHardwareButton("INST", deck.stemMelody, AuraColors.DeckACyan, onToggleMelody, Modifier.weight(1f))
+        StemHardwareButton("BEAT", deck.stemBeat, AuraColors.DeckBCoral, onToggleBeat, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun StemPill(
+private fun StemHardwareButton(
     label: String,
     level: Float,
-    activeColor: Color,
+    accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val active = level > 0.25f
-    val pct = (level * 100f).toInt().coerceIn(0, 100)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) activeColor.copy(alpha = 0.22f + level * 0.25f) else Color(0xFF0E1320))
+            .height(26.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (active) AuraColors.SurfaceElevated else Color(0xFF0C0E14))
             .border(
                 width = 1.dp,
-                color = if (active) activeColor.copy(alpha = 0.85f) else AuraColors.BorderSubtle,
-                shape = RoundedCornerShape(6.dp)
+                color = if (active) accent.copy(alpha = 0.55f) else AuraColors.BorderSubtle,
+                shape = RoundedCornerShape(5.dp)
             )
             .clickable(onClick = onClick)
     ) {
-        Text(
-            text = if (active) "$label" else "$label ✕",
-            color = if (active) Color.White else AuraColors.TextMuted,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (active) accent else AuraColors.TextMuted.copy(alpha = 0.4f))
+            )
+            Text(
+                text = label,
+                color = if (active) AuraColors.TextPrimary else AuraColors.TextMuted,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp
+            )
+        }
     }
 }
 
+/**
+ * Machined Brushed-Metal CDJ-3000 Style Jog Wheel with precision OLED center readout.
+ */
 @Composable
 fun JogWheelPlatter(
     deck: DeckUiState,
     accentColor: Color,
-    sizeDp: Dp = 120.dp,
+    sizeDp: Dp = 112.dp,
     onNudge: (Float) -> Unit,
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val beatGlow = if (deck.isPlaying) (1f - deck.beatPhase).coerceIn(0.15f, 1f) else 0.12f
-
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -310,83 +286,92 @@ fun JogWheelPlatter(
             val r = size.minDimension * 0.5f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
 
+            // Outer machined aluminum rim
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        (if (deck.isBackspinning) AuraColors.AiViolet else accentColor).copy(alpha = 0.28f * beatGlow),
-                        Color.Transparent
-                    ),
+                    colors = listOf(Color(0xFF1F2430), Color(0xFF10131A)),
                     center = center,
                     radius = r
                 ),
-                radius = r,
+                radius = r * 0.96f,
                 center = center
             )
-
-            drawCircle(color = Color(0xFF141926), radius = r * 0.94f, center = center)
             drawCircle(
-                color = (if (deck.isBackspinning) AuraColors.AiViolet else accentColor).copy(alpha = if (deck.isPlaying) 0.88f else 0.32f),
-                radius = r * 0.93f,
+                color = if (deck.isPlaying) accentColor.copy(alpha = 0.72f) else AuraColors.BorderActive,
+                radius = r * 0.95f,
                 center = center,
-                style = Stroke(width = 3.2f)
+                style = Stroke(width = 1.8.dp.toPx())
             )
 
+            // Brushed concentric vinyl grooves + precision strobe needle
             rotate(degrees = deck.platterAngleDeg, pivot = center) {
-                for (ring in listOf(0.84f, 0.76f, 0.68f, 0.60f)) {
+                for (ring in listOf(0.86f, 0.79f, 0.72f, 0.65f)) {
                     drawCircle(
-                        color = Color(0xFF232C42),
+                        color = Color(0xFF232836),
                         radius = r * ring,
                         center = center,
-                        style = Stroke(width = 1.2f)
+                        style = Stroke(width = 1f)
                     )
                 }
                 drawLine(
-                    color = if (deck.isBackspinning) AuraColors.AiViolet else accentColor,
-                    start = Offset(center.x, center.y - r * 0.54f),
-                    end = Offset(center.x, center.y - r * 0.89f),
-                    strokeWidth = 4.2f,
+                    color = if (deck.isBackspinning) AuraColors.AiViolet else Color.White,
+                    start = Offset(center.x, center.y - r * 0.57f),
+                    end = Offset(center.x, center.y - r * 0.90f),
+                    strokeWidth = 2.6.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
 
+            // Progress ring around center OLED
             val progress = if (deck.durationMs > 0L) (deck.positionMs.toFloat() / deck.durationMs).coerceIn(0f, 1f) else 0f
+            drawCircle(
+                color = Color(0xFF1C202B),
+                radius = r * 0.54f,
+                center = center,
+                style = Stroke(width = 2.5.dp.toPx())
+            )
             drawArc(
                 color = accentColor,
                 startAngle = -90f,
                 sweepAngle = 360f * progress,
                 useCenter = false,
-                topLeft = Offset(center.x - r * 0.51f, center.y - r * 0.51f),
-                size = Size(r * 1.02f, r * 1.02f),
-                style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+                topLeft = Offset(center.x - r * 0.54f, center.y - r * 0.54f),
+                size = Size(r * 1.08f, r * 1.08f),
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            drawCircle(color = Color(0xFF0A0D16), radius = r * 0.47f, center = center)
+            // Matte OLED screen
+            drawCircle(color = Color(0xFF0A0C11), radius = r * 0.49f, center = center)
         }
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = "%.1f".format(deck.effectiveBpm),
-                color = if (deck.syncEnabled) AuraColors.SyncEmerald else Color.White,
-                fontSize = (sizeDp.value * 0.13f).coerceIn(10f, 16f).sp,
+                color = if (deck.syncEnabled) AuraColors.SyncEmerald else AuraColors.TextPrimary,
+                fontSize = (sizeDp.value * 0.13f).coerceIn(10f, 15f).sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
             Text(
-                text = deck.currentSection.label,
-                color = Color(deck.currentSection.colorHex),
-                fontSize = (sizeDp.value * 0.08f).coerceIn(7.5f, 10.5f).sp,
-                fontWeight = FontWeight.ExtraBold
+                text = deck.track?.camelotKey ?: "--",
+                color = accentColor,
+                fontSize = (sizeDp.value * 0.085f).coerceIn(8f, 10.5f).sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
             )
             Text(
                 text = formatTimeMs(deck.positionMs),
-                color = AuraColors.TextSecondary,
-                fontSize = (sizeDp.value * 0.075f).coerceIn(8f, 10.5f).sp,
+                color = AuraColors.TextMuted,
+                fontSize = (sizeDp.value * 0.078f).coerceIn(8f, 10f).sp,
                 fontFamily = FontFamily.Monospace
             )
         }
     }
 }
 
+/**
+ * Machined Studio Rotary Knob (vertical drag to turn, double-tap to snap to 12 o'clock).
+ */
 @Composable
 fun RotaryDjKnob(
     label: String,
@@ -405,10 +390,7 @@ fun RotaryDjKnob(
     val defaultNorm = ((defaultVal - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
     var dragAccum by remember(value) { mutableFloatStateOf(norm) }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-    ) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -432,14 +414,15 @@ fun RotaryDjKnob(
                 val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
                 val topLeft = Offset(pad, pad)
 
+                // Track arc
                 drawArc(
-                    color = Color(0xFF232C42),
+                    color = Color(0xFF232836),
                     startAngle = 135f,
                     sweepAngle = 270f,
                     useCenter = false,
                     topLeft = topLeft,
                     size = arcSize,
-                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                 )
 
                 val activeColor = if (isKilled) AuraColors.PeakRed else accentColor
@@ -453,28 +436,29 @@ fun RotaryDjKnob(
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
 
+                // Machined knob cap
                 val center = Offset(size.width * 0.5f, size.height * 0.5f)
                 val r = size.minDimension * 0.34f
-                drawCircle(color = Color(0xFF1A2234), radius = r, center = center)
+                drawCircle(color = Color(0xFF1A1E28), radius = r, center = center)
                 drawCircle(
-                    color = if (isKilled) AuraColors.PeakRed else Color(0xFF334155),
+                    color = if (isKilled) AuraColors.PeakRed else Color(0xFF343B4E),
                     radius = r,
                     center = center,
-                    style = Stroke(width = 1.5f)
+                    style = Stroke(width = 1.2f)
                 )
 
                 val angleRad = ((135f + norm * 270f) * PI / 180.0)
-                val tipX = center.x + (cos(angleRad) * r * 0.85f).toFloat()
-                val tipY = center.y + (sin(angleRad) * r * 0.85f).toFloat()
+                val tipX = center.x + (cos(angleRad) * r * 0.82f).toFloat()
+                val tipY = center.y + (sin(angleRad) * r * 0.82f).toFloat()
                 drawLine(
                     color = if (isKilled) AuraColors.PeakRed else Color.White,
                     start = center,
                     end = Offset(tipX, tipY),
-                    strokeWidth = 2.4f,
+                    strokeWidth = 2f,
                     cap = StrokeCap.Round
                 )
             }
@@ -484,24 +468,25 @@ fun RotaryDjKnob(
             Text(
                 text = if (isKilled) "KILL" else label,
                 color = if (isKilled) AuraColors.PeakRed else AuraColors.TextSecondary,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (isKilled) AuraColors.PeakRed.copy(alpha = 0.2f) else Color.Transparent)
+                    .background(if (isKilled) AuraColors.PeakRed.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable { onToggleKill() }
                     .padding(horizontal = 4.dp, vertical = 1.dp)
             )
         } else {
-            Text(text = label, color = AuraColors.TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = AuraColors.TextSecondary, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp)
         }
     }
 }
 
 @Composable
-fun VuMeterBar(level: Float, modifier: Modifier = Modifier, segments: Int = 10) {
+fun VuMeterBar(level: Float, modifier: Modifier = Modifier, segments: Int = 12) {
     val active = (level.coerceIn(0f, 1f) * segments).toInt()
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = modifier) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.5.dp), modifier = modifier) {
         for (i in segments - 1 downTo 0) {
             val lit = i < active
             val segColor = when {
@@ -513,8 +498,8 @@ fun VuMeterBar(level: Float, modifier: Modifier = Modifier, segments: Int = 10) 
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(1.5.dp))
-                    .background(if (lit) segColor else Color(0xFF1A2233))
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (lit) segColor else Color(0xFF1A1E29))
             )
         }
     }
@@ -522,24 +507,27 @@ fun VuMeterBar(level: Float, modifier: Modifier = Modifier, segments: Int = 10) 
 
 @Composable
 fun BeatPhaseLeds(barBeat: Int, isPlaying: Boolean, accentColor: Color, modifier: Modifier = Modifier) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         for (b in 0 until 4) {
             val active = isPlaying && barBeat == b
             val color = when {
                 active && b == 0 -> Color.White
                 active -> accentColor
-                else -> Color(0xFF232C42)
+                else -> Color(0xFF232836)
             }
             Box(
                 modifier = Modifier
-                    .size(width = if (b == 0) 10.dp else 7.dp, height = 5.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .size(width = if (b == 0) 9.dp else 6.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
                     .background(color)
             )
         }
     }
 }
 
+/**
+ * Precision Machined Crossfader with subtle motorized AI indicator.
+ */
 @Composable
 fun ProCrossfader(
     value: Float,
@@ -555,27 +543,27 @@ fun ProCrossfader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("A", color = AuraColors.DeckACyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+            Text("A", color = AuraColors.DeckACyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             Text(
-                text = if (isAiDriven) "⚡ CROSSFADER IA EN VIVO" else "CROSSFADER",
+                text = if (isAiDriven) "CROSSFADER • AUTO" else "CROSSFADER",
                 color = if (isAiDriven) AuraColors.AiViolet else AuraColors.TextMuted,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.2.sp
             )
-            Text("B", color = AuraColors.DeckBCoral, fontSize = 11.sp, fontWeight = FontWeight.Black)
+            Text("B", color = AuraColors.DeckBCoral, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
         }
         Spacer(Modifier.height(4.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF0B0F1A))
+                .height(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0B0D13))
                 .border(
-                    width = if (isAiDriven) 1.5.dp else 1.dp,
-                    color = if (isAiDriven) AuraColors.AiViolet else AuraColors.BorderSubtle,
-                    shape = RoundedCornerShape(10.dp)
+                    width = 1.dp,
+                    color = if (isAiDriven) AuraColors.AiViolet.copy(alpha = 0.65f) else AuraColors.BorderSubtle,
+                    shape = RoundedCornerShape(8.dp)
                 )
                 .pointerInput(Unit) {
                     detectTapGestures { pos ->
@@ -590,55 +578,49 @@ fun ProCrossfader(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val padX = 22.dp.toPx()
+                val padX = 20.dp.toPx()
                 val usableW = (size.width - padX * 2).coerceAtLeast(1f)
                 val centerY = size.height * 0.5f
 
                 for (t in 0..8) {
                     val tx = padX + (usableW * t / 8f)
-                    val tickH = if (t == 4) 10.dp.toPx() else 5.dp.toPx()
+                    val tickH = if (t == 4) 8.dp.toPx() else 4.dp.toPx()
                     drawLine(
-                        color = if (t == 4) Color.White.copy(alpha = 0.45f) else Color(0xFF2B3652),
+                        color = if (t == 4) Color(0xFF525B73) else Color(0xFF252A38),
                         start = Offset(tx, centerY - tickH),
                         end = Offset(tx, centerY + tickH),
-                        strokeWidth = 1.5f
+                        strokeWidth = 1.2f
                     )
                 }
 
                 drawRoundRect(
-                    color = Color(0xFF172033),
-                    topLeft = Offset(padX, centerY - 3.dp.toPx()),
-                    size = Size(usableW, 6.dp.toPx()),
-                    cornerRadius = CornerRadius(4f, 4f)
+                    color = Color(0xFF161A24),
+                    topLeft = Offset(padX, centerY - 2.dp.toPx()),
+                    size = Size(usableW, 4.dp.toPx()),
+                    cornerRadius = CornerRadius(3f, 3f)
                 )
 
                 val thumbX = padX + norm * usableW
+                val capW = 26.dp.toPx()
+                val capH = 22.dp.toPx()
                 drawRoundRect(
-                    color = AuraColors.DeckACyan.copy(alpha = 0.55f),
-                    topLeft = Offset(padX, centerY - 2.dp.toPx()),
-                    size = Size((thumbX - padX).coerceAtLeast(0f), 4.dp.toPx()),
-                    cornerRadius = CornerRadius(3f, 3f)
-                )
-                drawRoundRect(
-                    color = AuraColors.DeckBCoral.copy(alpha = 0.55f),
-                    topLeft = Offset(thumbX, centerY - 2.dp.toPx()),
-                    size = Size((padX + usableW - thumbX).coerceAtLeast(0f), 4.dp.toPx()),
-                    cornerRadius = CornerRadius(3f, 3f)
-                )
-
-                val capW = 28.dp.toPx()
-                val capH = 24.dp.toPx()
-                drawRoundRect(
-                    color = if (isAiDriven) AuraColors.AiViolet else Color(0xFFE2E8F0),
+                    color = Color(0xFF2A3040),
                     topLeft = Offset(thumbX - capW / 2f, centerY - capH / 2f),
                     size = Size(capW, capH),
-                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                )
+                drawRoundRect(
+                    color = if (isAiDriven) AuraColors.AiViolet else Color(0xFF64748B),
+                    topLeft = Offset(thumbX - capW / 2f, centerY - capH / 2f),
+                    size = Size(capW, capH),
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                    style = Stroke(width = 1.2f)
                 )
                 drawLine(
-                    color = Color(0xFF0A0D16),
-                    start = Offset(thumbX, centerY - capH * 0.36f),
-                    end = Offset(thumbX, centerY + capH * 0.36f),
-                    strokeWidth = 2.6f,
+                    color = Color.White,
+                    start = Offset(thumbX, centerY - capH * 0.34f),
+                    end = Offset(thumbX, centerY + capH * 0.34f),
+                    strokeWidth = 2.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }

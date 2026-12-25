@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -47,7 +48,6 @@ import com.auradj.ai.model.BeatFxType
 import com.auradj.ai.model.DeckId
 import com.auradj.ai.model.DeckUiState
 import com.auradj.ai.model.DjConsoleState
-import com.auradj.ai.model.TransitionTechnique
 import com.auradj.ai.ui.components.BeatPhaseLeds
 import com.auradj.ai.ui.components.JogWheelPlatter
 import com.auradj.ai.ui.components.ProCrossfader
@@ -82,16 +82,16 @@ private fun LandscapeProConsole(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        AiCoPilotStrip(state, viewModel, compact = true)
+        StudioAiCoPilotBar(state, viewModel)
 
         Row(
             modifier = Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ProDeckPanel(
+            ProDeckModule(
                 deck = state.deckA,
                 accentColor = AuraColors.DeckACyan,
                 viewModel = viewModel,
@@ -104,16 +104,14 @@ private fun LandscapeProConsole(
                 modifier = Modifier
                     .weight(0.95f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(AuraColors.SurfaceCard)
-                    .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(12.dp))
-                    .padding(8.dp)
+                    .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(9.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                DualChannelMixerBlock(state, viewModel, compact = true)
-                Spacer(Modifier.height(6.dp))
-                DeckCBridgeStrip(state, viewModel, compact = true)
+                PrecisionMixerModule(state, viewModel, compact = true)
                 Spacer(Modifier.height(6.dp))
                 ProCrossfader(
                     value = state.crossfader,
@@ -122,7 +120,7 @@ private fun LandscapeProConsole(
                 )
             }
 
-            ProDeckPanel(
+            ProDeckModule(
                 deck = state.deckB,
                 accentColor = AuraColors.DeckBCoral,
                 viewModel = viewModel,
@@ -146,9 +144,10 @@ private fun PortraitProConsole(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Dual Precision Waveforms
         RgbWaveformView(
             deck = state.deckA,
             accentColor = AuraColors.DeckACyan,
@@ -164,29 +163,36 @@ private fun PortraitProConsole(
             modifier = Modifier.fillMaxWidth().height(38.dp)
         )
 
-        AiCoPilotStrip(state, viewModel, compact = false)
+        StudioAiCoPilotBar(state, viewModel)
 
+        // Clean 4-Section Studio Tab Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(AuraColors.SurfaceDark)
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0C0E14))
+                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
                 .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            listOf("DECKS A/B/C", "MIXER & EQ", "BEAT FX PRO").forEachIndexed { idx, label ->
+            listOf("DECKS", "MIXER", "FX RACK", "AUX C").forEachIndexed { idx, label ->
                 val sel = selectedTab == idx
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(if (sel) AuraColors.SurfaceElevated else Color.Transparent)
                         .clickable { selectedTab = idx }
                         .padding(vertical = 7.dp)
                 ) {
-                    Text(label, color = if (sel) Color.White else AuraColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = label,
+                        color = if (sel) AuraColors.TextPrimary else AuraColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        letterSpacing = 0.6.sp
+                    )
                 }
             }
         }
@@ -196,25 +202,33 @@ private fun PortraitProConsole(
                 0 -> {
                     Column(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        ProDeckPanel(state.deckA, AuraColors.DeckACyan, viewModel, onOpenLibrary, compact = false)
-                        ProDeckPanel(state.deckB, AuraColors.DeckBCoral, viewModel, onOpenLibrary, compact = false)
-                        DeckCBridgeStrip(state, viewModel, compact = false)
+                        ProDeckModule(state.deckA, AuraColors.DeckACyan, viewModel, onOpenLibrary, compact = false)
+                        ProDeckModule(state.deckB, AuraColors.DeckBCoral, viewModel, onOpenLibrary, compact = false)
                     }
                 }
                 1 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(AuraColors.SurfaceCard)
-                            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(12.dp))
-                            .padding(12.dp)
+                            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(14.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        DualChannelMixerBlock(state, viewModel, compact = false)
+                        PrecisionMixerModule(state, viewModel, compact = false)
+                    }
+                }
+                2 -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StudioFxRackCard(state.deckA, AuraColors.DeckACyan, viewModel)
+                        StudioFxRackCard(state.deckB, AuraColors.DeckBCoral, viewModel)
                     }
                 }
                 else -> {
@@ -222,8 +236,7 @@ private fun PortraitProConsole(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        DeckFxAndPadsCard(state.deckA, AuraColors.DeckACyan, viewModel)
-                        DeckFxAndPadsCard(state.deckB, AuraColors.DeckBCoral, viewModel)
+                        AuxDeckCModule(state, viewModel, onOpenLibrary)
                     }
                 }
             }
@@ -235,179 +248,71 @@ private fun PortraitProConsole(
             onValueChange = { viewModel.setCrossfader(it) },
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(AuraColors.SurfaceCard)
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         )
     }
 }
 
 @Composable
-private fun AiCoPilotStrip(
-    state: DjConsoleState,
-    viewModel: DjViewModel,
-    compact: Boolean
-) {
+private fun StudioAiCoPilotBar(state: DjConsoleState, viewModel: DjViewModel) {
     val auto = state.autoDj
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF18122E))
-            .border(1.dp, AuraColors.AiViolet.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = if (compact) 5.dp else 7.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(AuraColors.SurfaceCard)
+            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraColors.AiViolet, modifier = Modifier.size(14.dp))
-                Text(
-                    text = auto.aiCoachTip,
-                    color = AuraColors.TextPrimary,
-                    fontSize = 10.sp,
-                    maxLines = if (compact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
+            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraColors.AiViolet, modifier = Modifier.size(14.dp))
+            Text(
+                text = auto.aiCoachTip,
+                color = AuraColors.TextSecondary,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (auto.recommendedMatchScore > 0) {
-                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(AuraColors.SyncEmerald.copy(alpha = 0.22f))
-                        .border(1.dp, AuraColors.SyncEmerald.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(AuraColors.SurfaceElevated)
+                        .border(1.dp, AuraColors.SyncEmerald.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
                         .clickable { viewModel.loadRecommendedToInactiveDeck() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
                 ) {
-                    Text("Match ${auto.recommendedMatchScore}%", color = AuraColors.SyncEmerald, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${auto.recommendedMatchScore}%", color = AuraColors.SyncEmerald, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                 }
             }
-        }
-
-        // All 6 Pro AI DJ Routines available in 1 tap!
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            val actions = listOf(
-                "🎤 Vocal Swap" to TransitionTechnique.VOCAL_STEM_MASHUP,
-                "💥 Echo Slam" to TransitionTechnique.ECHO_SLAM_DROP,
-                "🎛️ 3-Deck Mix" to TransitionTechnique.TRIPLE_DECK_BRIDGE,
-                "⏪ Backspin" to TransitionTechnique.BACKSPIN_DROP,
-                "🌊 Calmita" to TransitionTechnique.BREAKDOWN_GLIDE,
-                "✨ Long 32B" to TransitionTechnique.HYPNOTIC_LONG_BLEND
-            )
-            actions.forEach { (label, tech) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(AuraColors.AiVioletDim)
-                        .clickable { viewModel.triggerMixNow(tech) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(AuraColors.AiVioletDim)
+                    .border(1.dp, AuraColors.AiViolet.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
+                    .clickable { viewModel.triggerMixNow() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Mezclar IA", color = AuraColors.TextPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
 @Composable
-private fun DeckCBridgeStrip(
-    state: DjConsoleState,
-    viewModel: DjViewModel,
-    compact: Boolean
-) {
-    val c = state.deckC
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF0D211D))
-            .border(1.dp, AuraColors.SyncEmerald.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("DECK C • 3er DECK PUENTE / LOOP", color = AuraColors.SyncEmerald, fontSize = 9.sp, fontWeight = FontWeight.Black)
-                Text(
-                    text = c.track?.title ?: "Carga un track en C desde Biblioteca",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (c.isPlaying) AuraColors.SyncEmerald else AuraColors.SurfaceElevated)
-                        .clickable { viewModel.togglePlay(DeckId.C) }
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                    Text(if (c.isPlaying) "PAUSE" else "PLAY", color = if (c.isPlaying) Color.Black else Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (c.syncEnabled) AuraColors.AiViolet else AuraColors.SurfaceElevated)
-                        .clickable { viewModel.toggleSync(DeckId.C) }
-                        .padding(horizontal = 7.dp, vertical = 5.dp)
-                ) {
-                    Text("SYNC", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (c.loopActive) AuraColors.WarnAmber else AuraColors.SurfaceElevated)
-                        .clickable { viewModel.toggleLoop(DeckId.C, 8) }
-                        .padding(horizontal = 7.dp, vertical = 5.dp)
-                ) {
-                    Text("LOOP", color = if (c.loopActive) Color.Black else Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-        }
-
-        StemControlRow(
-            deck = c,
-            onToggleVocal = { viewModel.toggleStemVocal(DeckId.C) },
-            onToggleMelody = { viewModel.toggleStemMelody(DeckId.C) },
-            onToggleBeat = { viewModel.toggleStemBeat(DeckId.C) },
-            compact = compact
-        )
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("MIX C ${(state.deckCVolume * 100).toInt()}%", color = AuraColors.SyncEmerald, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-            Slider(
-                value = state.deckCVolume,
-                onValueChange = { viewModel.setDeckCMixLevel(it) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = AuraColors.SyncEmerald, activeTrackColor = AuraColors.SyncEmerald),
-                modifier = Modifier.weight(1f).height(20.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProDeckPanel(
+private fun ProDeckModule(
     deck: DeckUiState,
     accentColor: Color,
     viewModel: DjViewModel,
@@ -417,16 +322,17 @@ private fun ProDeckPanel(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(AuraColors.SurfaceCard)
             .border(
-                width = if (deck.isPlaying) 1.2.dp else 1.dp,
-                color = if (deck.isPlaying) accentColor.copy(alpha = 0.65f) else AuraColors.BorderSubtle,
-                shape = RoundedCornerShape(12.dp)
+                width = 1.dp,
+                color = if (deck.isPlaying) accentColor.copy(alpha = 0.5f) else AuraColors.BorderSubtle,
+                shape = RoundedCornerShape(10.dp)
             )
-            .padding(if (compact) 8.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(if (compact) 9.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Track OLED Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -434,20 +340,20 @@ private fun ProDeckPanel(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("DECK ${deck.deckId.name}", color = accentColor, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                    Text("DECK ${deck.deckId.name}", color = accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                     BeatPhaseLeds(barBeat = deck.barBeat, isPlaying = deck.isPlaying, accentColor = accentColor)
                     Text(
-                        text = "${deck.track?.camelotKey ?: "--"} • ${deck.currentSection.label}",
-                        color = Color(deck.currentSection.colorHex),
+                        text = "${deck.track?.camelotKey ?: "--"}  •  ${deck.currentSection.label}",
+                        color = AuraColors.TextMuted,
                         fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
+                        fontFamily = FontFamily.Monospace
                     )
                 }
                 Text(
-                    text = deck.track?.title ?: "Sin canción cargada",
+                    text = deck.track?.title ?: "Sin pista cargada",
                     color = AuraColors.TextPrimary,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -457,12 +363,12 @@ private fun ProDeckPanel(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(AuraColors.SurfaceElevated)
-                    .clickable { onOpenLibrary() }
+                    .clickable(onClick = onOpenLibrary)
                     .padding(horizontal = 8.dp, vertical = 5.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = accentColor, modifier = Modifier.size(13.dp))
-                    Text("Cargar", color = AuraColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Cargar", color = AuraColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -476,13 +382,11 @@ private fun ProDeckPanel(
             )
         }
 
-        // Real-time 3-Stem Isolation Strip right on the deck!
         StemControlRow(
             deck = deck,
             onToggleVocal = { viewModel.toggleStemVocal(deck.deckId) },
             onToggleMelody = { viewModel.toggleStemMelody(deck.deckId) },
-            onToggleBeat = { viewModel.toggleStemBeat(deck.deckId) },
-            compact = compact
+            onToggleBeat = { viewModel.toggleStemBeat(deck.deckId) }
         )
 
         Row(
@@ -493,64 +397,66 @@ private fun ProDeckPanel(
             JogWheelPlatter(
                 deck = deck,
                 accentColor = accentColor,
-                sizeDp = if (compact) 94.dp else 106.dp,
+                sizeDp = if (compact) 94.dp else 108.dp,
                 onNudge = { viewModel.setJogNudge(deck.deckId, it) },
                 onTogglePlay = { viewModel.togglePlay(deck.deckId) }
             )
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1.2f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (deck.isPlaying) AuraColors.SyncEmerald else accentColor)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (deck.isPlaying) AuraColors.SyncEmerald else AuraColors.SurfaceElevated)
+                            .border(1.dp, if (deck.isPlaying) AuraColors.SyncEmerald else accentColor.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
                             .clickable { viewModel.togglePlay(deck.deckId) }
                     ) {
-                        Icon(if (deck.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(22.dp))
+                        Icon(
+                            if (deck.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play",
+                            tint = if (deck.isPlaying) Color.Black else accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .background(AuraColors.SurfaceElevated)
-                            .border(1.dp, AuraColors.WarnAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .border(1.dp, AuraColors.BorderActive, RoundedCornerShape(7.dp))
                             .clickable { viewModel.triggerCue(deck.deckId) }
                     ) {
-                        Text("CUE", color = AuraColors.WarnAmber, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("CUE", color = AuraColors.WarnAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .background(if (deck.syncEnabled) AuraColors.SyncEmerald else AuraColors.SurfaceElevated)
-                            .border(1.dp, AuraColors.SyncEmerald.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .border(1.dp, if (deck.syncEnabled) AuraColors.SyncEmerald else AuraColors.BorderActive, RoundedCornerShape(7.dp))
                             .clickable { viewModel.toggleSync(deck.deckId) }
                     ) {
-                        Text("SYNC", color = if (deck.syncEnabled) Color.Black else AuraColors.SyncEmerald, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("SYNC", color = if (deck.syncEnabled) Color.Black else AuraColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     val pct = (deck.playbackRate - 1f) * 100f
-                    Text("TEMPO ${if (pct >= 0) "+" else ""}${"%.1f".format(pct)}%", color = AuraColors.TextSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                    Text("RESET", color = accentColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { viewModel.setPlaybackRate(deck.deckId, 1.0f) })
+                    Text("PITCH ${if (pct >= 0) "+" else ""}${"%.1f".format(pct)}%", color = AuraColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    Text("0%", color = accentColor, fontSize = 9.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.clickable { viewModel.setPlaybackRate(deck.deckId, 1.0f) })
                 }
                 Slider(
                     value = deck.playbackRate,
                     onValueChange = { viewModel.setPlaybackRate(deck.deckId, it) },
                     valueRange = 0.84f..1.16f,
-                    colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor, inactiveTrackColor = AuraColors.SurfaceElevated),
+                    colors = SliderDefaults.colors(thumbColor = AuraColors.TextPrimary, activeTrackColor = accentColor, inactiveTrackColor = AuraColors.SurfaceElevated),
                     modifier = Modifier.height(20.dp)
                 )
 
@@ -562,11 +468,12 @@ private fun ProDeckPanel(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(25.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) AuraColors.SyncEmerald else AuraColors.SurfaceElevated)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (active) AuraColors.SyncEmerald else Color(0xFF0C0E14))
+                                .border(1.dp, if (active) AuraColors.SyncEmerald else AuraColors.BorderSubtle, RoundedCornerShape(5.dp))
                                 .clickable { viewModel.toggleLoop(deck.deckId, beats) }
                         ) {
-                            Text("${beats}B", color = if (active) Color.Black else AuraColors.TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("${beats}B", color = if (active) Color.Black else AuraColors.TextSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -577,18 +484,18 @@ private fun ProDeckPanel(
         if (cues.isNotEmpty()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 cues.take(4).forEach { cue ->
-                    val cueCol = Color(cue.colorHex)
+                    val cCol = Color(cue.colorHex)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
                             .height(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(cueCol.copy(alpha = 0.16f))
-                            .border(1.dp, cueCol.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xFF0C0E14))
+                            .border(1.dp, cCol.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
                             .clickable { viewModel.jumpToHotCue(deck.deckId, cue.positionMs) }
                     ) {
-                        Text("${cue.label} ${formatTimeMs(cue.positionMs)}", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("${cue.label} ${formatTimeMs(cue.positionMs)}", color = AuraColors.TextPrimary, fontSize = 8.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                     }
                 }
             }
@@ -597,99 +504,85 @@ private fun ProDeckPanel(
 }
 
 @Composable
-private fun DualChannelMixerBlock(
+private fun PrecisionMixerModule(
     state: DjConsoleState,
     viewModel: DjViewModel,
     compact: Boolean
 ) {
     val knobSize = if (compact) 36.dp else 46.dp
-
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ChannelStripKnobs(state.deckA, AuraColors.DeckACyan, knobSize, viewModel, Modifier.weight(1f))
+        ChannelStrip(state.deckA, AuraColors.DeckACyan, knobSize, viewModel, Modifier.weight(1f))
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.width(if (compact) 42.dp else 56.dp)
+            modifier = Modifier.width(if (compact) 40.dp else 52.dp)
         ) {
-            Text("VU", color = AuraColors.TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text("LEVEL", color = AuraColors.TextMuted, fontSize = 8.sp, letterSpacing = 0.8.sp)
             Row(
-                modifier = Modifier.fillMaxWidth().height(if (compact) 132.dp else 176.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                modifier = Modifier.fillMaxWidth().height(if (compact) 136.dp else 180.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp)
             ) {
                 VuMeterBar(level = state.deckA.vuLeft, modifier = Modifier.weight(1f).fillMaxHeight())
                 VuMeterBar(level = state.masterVuLeft, modifier = Modifier.weight(1f).fillMaxHeight())
                 VuMeterBar(level = state.masterVuRight, modifier = Modifier.weight(1f).fillMaxHeight())
                 VuMeterBar(level = state.deckB.vuRight, modifier = Modifier.weight(1f).fillMaxHeight())
             }
-            Text("MST ${(state.masterVolume * 100).toInt()}%", color = AuraColors.TextSecondary, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+            Text("${(state.masterVolume * 100).toInt()}%", color = AuraColors.TextSecondary, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
         }
 
-        ChannelStripKnobs(state.deckB, AuraColors.DeckBCoral, knobSize, viewModel, Modifier.weight(1f))
+        ChannelStrip(state.deckB, AuraColors.DeckBCoral, knobSize, viewModel, Modifier.weight(1f))
     }
 
     if (!compact) {
         Spacer(Modifier.height(6.dp))
-        Text("VOLUMEN MAESTRO", color = AuraColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("MASTER OUTPUT", color = AuraColors.TextMuted, fontSize = 9.sp, letterSpacing = 1.sp)
         Slider(
             value = state.masterVolume,
             onValueChange = { viewModel.setMasterVolume(it) },
             valueRange = 0f..1.1f,
-            colors = SliderDefaults.colors(thumbColor = AuraColors.AiViolet, activeTrackColor = AuraColors.AiViolet)
+            colors = SliderDefaults.colors(thumbColor = AuraColors.TextPrimary, activeTrackColor = AuraColors.AiViolet)
         )
     }
 }
 
 @Composable
-private fun ChannelStripKnobs(
+private fun ChannelStrip(
     deck: DeckUiState,
     accentColor: Color,
     knobSize: androidx.compose.ui.unit.Dp,
     viewModel: DjViewModel,
     modifier: Modifier = Modifier
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp), modifier = modifier) {
-        Text("CH ${deck.deckId.name}", color = accentColor, fontSize = 10.sp, fontWeight = FontWeight.Black)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp), modifier = modifier) {
+        Text("CH ${deck.deckId.name}", color = accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
         RotaryDjKnob("HIGH", deck.eqHigh, accentColor = accentColor, isKilled = deck.killHigh, onValueChange = { viewModel.setEqHigh(deck.deckId, it) }, onToggleKill = { viewModel.toggleKillHigh(deck.deckId) }, knobSize = knobSize)
         RotaryDjKnob("MID", deck.eqMid, accentColor = accentColor, isKilled = deck.killMid, onValueChange = { viewModel.setEqMid(deck.deckId, it) }, onToggleKill = { viewModel.toggleKillMid(deck.deckId) }, knobSize = knobSize)
         RotaryDjKnob("LOW", deck.eqLow, accentColor = accentColor, isKilled = deck.killLow, onValueChange = { viewModel.setEqLow(deck.deckId, it) }, onToggleKill = { viewModel.toggleKillLow(deck.deckId) }, knobSize = knobSize)
-        RotaryDjKnob("FILTER", deck.filterValue, minVal = -1f, maxVal = 1f, defaultVal = 0f, accentColor = AuraColors.AiViolet, onValueChange = { viewModel.setFilter(deck.deckId, it) }, knobSize = knobSize)
-        Text("VOL ${(deck.channelVolume * 100).toInt()}%", color = AuraColors.TextMuted, fontSize = 8.sp)
+        RotaryDjKnob("COLOR", deck.filterValue, minVal = -1f, maxVal = 1f, defaultVal = 0f, accentColor = AuraColors.AiViolet, onValueChange = { viewModel.setFilter(deck.deckId, it) }, knobSize = knobSize)
         Slider(
             value = deck.channelVolume,
             onValueChange = { viewModel.setChannelVolume(deck.deckId, it) },
             valueRange = 0f..1f,
-            colors = SliderDefaults.colors(thumbColor = accentColor, activeTrackColor = accentColor),
+            colors = SliderDefaults.colors(thumbColor = AuraColors.TextPrimary, activeTrackColor = accentColor),
             modifier = Modifier.fillMaxWidth(0.85f).height(20.dp)
         )
     }
 }
 
 @Composable
-private fun DeckFxAndPadsCard(deck: DeckUiState, accentColor: Color, viewModel: DjViewModel) {
-    val fxList = listOf(
-        BeatFxType.ECHO_SLAM,
-        BeatFxType.BACKSPIN,
-        BeatFxType.ECHO,
-        BeatFxType.TRANCE_GATE,
-        BeatFxType.NOISE_RISER,
-        BeatFxType.REVERB,
-        BeatFxType.FLANGER,
-        BeatFxType.ROLL_1_4,
-        BeatFxType.ROLL_1_8,
-        BeatFxType.ROLL_1_16,
-        BeatFxType.VINYL_BRAKE
-    )
+private fun StudioFxRackCard(deck: DeckUiState, accentColor: Color, viewModel: DjViewModel) {
+    val allFx = BeatFxType.entries.filter { it != BeatFxType.NONE }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(AuraColors.SurfaceCard)
-            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(10.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -698,26 +591,36 @@ private fun DeckFxAndPadsCard(deck: DeckUiState, accentColor: Color, viewModel: 
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("BEAT FX PRO • DECK ${deck.deckId.name}", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-            Text("WET ${(deck.fxWet * 100).toInt()}%", color = AuraColors.AiViolet, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Text("FX RACK  •  DECK ${deck.deckId.name}", color = accentColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+            Text(
+                text = if (deck.activeFx != BeatFxType.NONE) "${deck.activeFx.label} (${(deck.fxWet * 100).toInt()}%)" else "BYPASS",
+                color = if (deck.activeFx != BeatFxType.NONE) AuraColors.AiViolet else AuraColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            fxList.forEach { fx ->
-                val active = deck.activeFx == fx
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) AuraColors.AiViolet else AuraColors.SurfaceElevated)
-                        .border(1.dp, if (active) Color.White.copy(alpha = 0.5f) else AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
-                        .clickable { viewModel.setBeatFx(deck.deckId, fx) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
-                ) {
-                    Text(fx.label, color = if (active) Color.White else AuraColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        // Clean 2-row studio grid of all 14+ effects
+        val row1 = allFx.take(8)
+        val row2 = allFx.drop(8)
+        listOf(row1, row2).forEach { rowFx ->
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowFx.forEach { fx ->
+                    val active = deck.activeFx == fx
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) AuraColors.AiVioletDim else Color(0xFF0C0E14))
+                            .border(1.dp, if (active) AuraColors.AiViolet else AuraColors.BorderSubtle, RoundedCornerShape(6.dp))
+                            .clickable { viewModel.setBeatFx(deck.deckId, fx) }
+                            .padding(horizontal = 11.dp, vertical = 8.dp)
+                    ) {
+                        Text(fx.label, color = if (active) AuraColors.TextPrimary else AuraColors.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
@@ -726,7 +629,108 @@ private fun DeckFxAndPadsCard(deck: DeckUiState, accentColor: Color, viewModel: 
             value = deck.fxWet,
             onValueChange = { viewModel.setFxWet(deck.deckId, it) },
             valueRange = 0f..1f,
-            colors = SliderDefaults.colors(thumbColor = AuraColors.AiViolet, activeTrackColor = AuraColors.AiViolet)
+            colors = SliderDefaults.colors(thumbColor = AuraColors.TextPrimary, activeTrackColor = AuraColors.AiViolet)
         )
+    }
+}
+
+@Composable
+private fun AuxDeckCModule(
+    state: DjConsoleState,
+    viewModel: DjViewModel,
+    onOpenLibrary: () -> Unit
+) {
+    val c = state.deckC
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AuraColors.SurfaceCard)
+            .border(1.dp, AuraColors.AuxTeal.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Layers, contentDescription = null, tint = AuraColors.AuxTeal, modifier = Modifier.size(16.dp))
+                Column {
+                    Text("DECK C • CANAL AUXILIAR", color = AuraColors.AuxTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                    Text(c.track?.title ?: "Sin pista auxiliar", color = AuraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AuraColors.SurfaceElevated)
+                    .clickable(onClick = onOpenLibrary)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text("Cargar C", color = AuraColors.AuxTeal, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        Text(
+            text = "Úsalo como puente rítmico en loop, acapella sobre otro beat o capa de tensión. En modo Auto-DJ la IA lo activa solo cuando aporta a la mezcla.",
+            color = AuraColors.TextMuted,
+            fontSize = 11.sp
+        )
+
+        StemControlRow(
+            deck = c,
+            onToggleVocal = { viewModel.toggleStemVocal(DeckId.C) },
+            onToggleMelody = { viewModel.toggleStemMelody(DeckId.C) },
+            onToggleBeat = { viewModel.toggleStemBeat(DeckId.C) }
+        )
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (c.isPlaying) AuraColors.AuxTeal else AuraColors.SurfaceElevated)
+                    .clickable { viewModel.togglePlay(DeckId.C) }
+            ) {
+                Text(if (c.isPlaying) "PAUSE C" else "PLAY C", color = if (c.isPlaying) Color.Black else AuraColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (c.syncEnabled) AuraColors.SyncEmerald else AuraColors.SurfaceElevated)
+                    .clickable { viewModel.toggleSync(DeckId.C) }
+            ) {
+                Text("SYNC", color = if (c.syncEnabled) Color.Black else AuraColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (c.loopActive) AuraColors.WarnAmber else AuraColors.SurfaceElevated)
+                    .clickable { viewModel.toggleLoop(DeckId.C, 8) }
+            ) {
+                Text("LOOP 8B", color = if (c.loopActive) Color.Black else AuraColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("NIVEL C  ${(state.deckCVolume * 100).toInt()}%", color = AuraColors.AuxTeal, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Slider(
+                value = state.deckCVolume,
+                onValueChange = { viewModel.setDeckCMixLevel(it) },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(thumbColor = AuraColors.TextPrimary, activeTrackColor = AuraColors.AuxTeal),
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }

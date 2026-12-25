@@ -1,9 +1,13 @@
 package com.auradj.ai.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.auradj.ai.ai.AutoDjController
@@ -15,13 +19,12 @@ import com.auradj.ai.model.AppMode
 import com.auradj.ai.model.BeatFxType
 import com.auradj.ai.model.DeckId
 import com.auradj.ai.model.DjConsoleState
-import com.auradj.ai.model.DjPersonality
+import com.auradj.ai.model.DjEnergyBias
 import com.auradj.ai.model.PcmAudioTrack
 import com.auradj.ai.model.SectionType
 import com.auradj.ai.model.SongSection
 import com.auradj.ai.model.TrackInfo
 import com.auradj.ai.model.TrackSource
-import com.auradj.ai.model.TransitionTechnique
 import com.auradj.ai.model.WaveformColumn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -39,14 +42,28 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     private val decodedCache = LinkedHashMap<String, PcmAudioTrack>(8, 0.75f, true)
 
     private val _uiState = MutableStateFlow(
-        DjConsoleState(isLoading = true, loadingMessage = "Inicializando motor DSP de 3 Decks, Stems y AURA AI Director...")
+        DjConsoleState(isLoading = true, loadingMessage = "Iniciando motor de audio AURA...")
     )
     val uiState: StateFlow<DjConsoleState> = _uiState.asStateFlow()
+
+    /**
+     * Strictly returns ONLY real user music whenever the user has imported/scanned tracks
+     * (unless they explicitly toggled includeDemosInAutoDj = true).
+     */
+    private fun getEligiblePool(): List<TrackInfo> {
+        val s = _uiState.value
+        return when {
+            s.userLibrary.isNotEmpty() && !s.includeDemosInAutoDj -> s.userLibrary
+            s.userLibrary.isNotEmpty() && s.includeDemosInAutoDj -> s.userLibrary + s.demoLibrary
+            else -> s.demoLibrary
+        }
+    }
 
     private val autoDj = AutoDjController(
         engine = engine,
         scope = viewModelScope,
-        onPeekNextTracks = { _uiState.value.queue },
+        onGetActiveQueue = { _uiState.value.queue },
+        onGetEligiblePool = { getEligiblePool() },
         onResolveTrack = { info ->
             try { resolvePcm(info) } catch (_: Throwable) { null }
         },
@@ -57,7 +74,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 cur.copy(queue = if (item != null) remaining + item else remaining)
             }
         },
-        onGetLibrarySnapshot = { _uiState.value.library },
         onStateChanged = { autoState ->
             _uiState.update { it.copy(autoDj = autoState) }
         }
@@ -67,13 +83,13 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         engine.start()
         autoDj.startMonitor()
         startUiRefreshLoop()
-        initializeDemoTracks()
+        initializeLibrary()
     }
 
     private fun startUiRefreshLoop() {
         viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
-                delay(33) // ~30 FPS live waveforms, spinning platters, stems & VU meters
+                delay(33)
                 val aState = engine.deckA.toUiState()
                 val bState = engine.deckB.toUiState()
                 val cState = engine.deckC.toUiState()
@@ -95,35 +111,59 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun initializeDemoTracks() {
+    private fun initializeLibrary() {
         viewModelScope.launch {
             try {
+                // Keep demos separated in demoLibrary (NEVER force-mix them with user's real music!)
                 val demos = DemoTrackGenerator.getOrGenerateAll()
                 demos.forEach { cacheTrack(it) }
-                val infos = demos.map { it.info }
+                val demoInfos = demos.map { it.info }
 
-                // Preload Deck A, Deck B, and Deck C (Bridge Groove!)
-                engine.deckA.loadTrack(demos[0], autoSeekMs = demos[0].info.mixInMs)
-                engine.deckB.loadTrack(demos[1], autoSeekMs = demos[1].info.mixInMs)
-                engine.deckC.loadTrack(demos[2], autoSeekMs = demos[2].info.grooveLoopMs)
-                engine.crossfader = -1.0f
-                engine.deckCMixLevel = 0.0f
-
-                val initialQueue = infos.drop(1) + infos.take(1)
                 _uiState.update {
                     it.copy(
-                        library = infos,
-                        queue = initialQueue,
+                        demoLibrary = demoInfos,
                         isLoading = false,
-                        loadingMessage = "",
-                        statusBanner = "AURA DJ v2 listo • 3 Decks + Stems en tiempo real + IA Director"
+                        loadingMessage = ""
                     )
+                }
+
+                // If audio permission is already granted on this device, auto-scan user's real music!
+                val ctx = getApplication<Application>()
+                val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Manifest.permission.READ_MEDIA_AUDIO
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                if (ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED) {
+                    scanDeviceMusicLibrary(silentIfEmpty = true)
                 }
             } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(isLoading = false, statusBanner = "Error inicializando demos: ${e.message}")
+                    it.copy(isLoading = false, statusBanner = "Error de inicio: ${e.message}")
                 }
             }
+        }
+    }
+
+    /**
+     * Explicit opt-in if the user wants to test with built-in demo tracks before importing their own music.
+     */
+    fun loadDemoSession() {
+        viewModelScope.launch {
+            val demos = _uiState.value.demoLibrary
+            if (demos.size < 2) return@launch
+            val a = resolvePcm(demos[0])
+            val b = resolvePcm(demos[1])
+            engine.deckA.loadTrack(a, autoSeekMs = a.info.mixInMs)
+            engine.deckB.loadTrack(b, autoSeekMs = b.info.mixInMs)
+            engine.crossfader = -1.0f
+            _uiState.update {
+                it.copy(
+                    queue = demos.drop(1) + demos.first(),
+                    statusBanner = "Sesión de prueba cargada • Importa tu música real cuando quieras"
+                )
+            }
+            autoDj.invalidatePlan()
         }
     }
 
@@ -152,13 +192,13 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 t
             }
             is TrackSource.LocalUri -> {
-                _uiState.update { it.copy(isLoading = true, loadingMessage = "Analizando estructura, voces, drops y BPM de '${info.title}'...") }
+                _uiState.update { it.copy(isLoading = true, loadingMessage = "Analizando '${info.title}'...") }
                 try {
                     val decoded = AudioDecoder.decodeAndAnalyze(getApplication(), info)
                     cacheTrack(decoded)
                     _uiState.update { cur ->
                         cur.copy(
-                            library = cur.library.map { if (it.id == info.id) decoded.info else it },
+                            userLibrary = cur.userLibrary.map { if (it.id == info.id) decoded.info else it },
                             queue = cur.queue.map { if (it.id == info.id) decoded.info else it },
                             isLoading = false,
                             loadingMessage = ""
@@ -170,7 +210,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isLoading = false,
                             loadingMessage = "",
-                            statusBanner = "Error decodificando '${info.title}': ${e.message}"
+                            statusBanner = "No se pudo leer '${info.title}': ${e.message}"
                         )
                     }
                     throw e
@@ -179,7 +219,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ==================== MODE & AI DIRECTOR CONTROLS ====================
+    // ==================== MODE & AI CONTROLS ====================
 
     fun setAppMode(mode: AppMode) {
         autoDj.currentAppMode = mode
@@ -197,16 +237,23 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun startAutonomousSet() {
         autoDj.setAutoDjEnabled(true)
         if (!engine.deckA.isPlaying && !engine.deckB.isPlaying) {
-            if (engine.deckA.loadedTrack != null) {
-                engine.crossfader = -1.0f
-                engine.deckA.resetMixerNeutral()
-                engine.deckA.isPlaying = true
-                autoDj.setMasterDeck(DeckId.A)
-            } else if (engine.deckB.loadedTrack != null) {
-                engine.crossfader = 1.0f
-                engine.deckB.resetMixerNeutral()
-                engine.deckB.isPlaying = true
-                autoDj.setMasterDeck(DeckId.B)
+            viewModelScope.launch {
+                if (engine.deckA.loadedTrack == null) {
+                    val pool = getEligiblePool()
+                    if (pool.isEmpty()) return@launch
+                    val firstPcm = resolvePcm(pool.first())
+                    engine.deckA.loadTrack(firstPcm, autoSeekMs = firstPcm.info.mixInMs)
+                    if (pool.size >= 2 && engine.deckB.loadedTrack == null) {
+                        val secondPcm = resolvePcm(pool[1])
+                        engine.deckB.loadTrack(secondPcm, autoSeekMs = secondPcm.info.mixInMs)
+                    }
+                }
+                if (engine.deckA.loadedTrack != null) {
+                    engine.crossfader = -1.0f
+                    engine.deckA.resetMixerNeutral()
+                    engine.deckA.isPlaying = true
+                    autoDj.setMasterDeck(DeckId.A)
+                }
             }
         }
     }
@@ -217,18 +264,22 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         engine.deckC.isPlaying = false
     }
 
-    fun triggerMixNow(forcedTechnique: TransitionTechnique? = null) {
-        autoDj.triggerTransition(forcedTechnique = forcedTechnique)
+    fun triggerMixNow() {
+        autoDj.triggerImprovisedTransition()
     }
 
-    fun setPersonality(p: DjPersonality) = autoDj.setPersonality(p)
-    fun setAllowTripleDeck(enabled: Boolean) = autoDj.setAllowTripleDeck(enabled)
-    fun setAutoStemsEnabled(enabled: Boolean) = autoDj.setAutoStemsEnabled(enabled)
-    fun setAutoFxEnabled(enabled: Boolean) = autoDj.setAutoFxEnabled(enabled)
-
-    fun setHarmonicSortEnabled(enabled: Boolean) {
-        autoDj.setHarmonicSortEnabled(enabled)
+    fun setEnergyBias(bias: DjEnergyBias) = autoDj.setEnergyBias(bias)
+    fun setHarmonicFlowEnabled(enabled: Boolean) {
+        autoDj.setHarmonicFlowEnabled(enabled)
         if (enabled) sortQueueHarmonically()
+    }
+
+    fun setIncludeDemosInAutoDj(include: Boolean) {
+        _uiState.update { cur ->
+            val updatedQueue = if (!include) cur.queue.filterNot { it.isDemo } else cur.queue
+            cur.copy(includeDemosInAutoDj = include, queue = updatedQueue)
+        }
+        autoDj.invalidatePlan()
     }
 
     fun sortQueueHarmonically() {
@@ -237,14 +288,14 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             val sorted = state.queue.sortedByDescending { cand ->
                 TrackAnalyzer.computeMixCompatibility(curMaster, cand).first
             }
-            state.copy(queue = sorted, statusBanner = "Cola ordenada armónicamente (Camelot + BPM)")
+            state.copy(queue = sorted, statusBanner = "Cola ordenada por afinidad armónica")
         }
         autoDj.invalidatePlan()
     }
 
     fun loadRecommendedToInactiveDeck() {
         val recId = _uiState.value.autoDj.recommendedNextTrackId ?: return
-        val track = _uiState.value.library.firstOrNull { it.id == recId } ?: return
+        val track = getEligiblePool().firstOrNull { it.id == recId } ?: return
         val inactiveId = if (_uiState.value.autoDj.masterDeck == DeckId.A) DeckId.B else DeckId.A
         loadTrackToDeck(track, inactiveId)
     }
@@ -260,7 +311,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 target.loadTrack(pcm, autoSeekMs = startPos)
                 target.resetMixerNeutral()
                 if (deckId == DeckId.C) {
-                    target.stemVocal = 0.0f // Deck C defaults to instrumental rhythm bridge!
+                    target.stemVocal = 0.0f
                     target.engageQuantizedLoopAt(pcm.info.grooveLoopMs, beats = 16)
                 }
                 autoDj.invalidatePlan()
@@ -278,7 +329,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         deck.isPlaying = !deck.isPlaying
         if (deckId == DeckId.C) {
             if (deck.isPlaying && engine.deckCMixLevel < 0.2f) {
-                engine.deckCMixLevel = 0.80f
+                engine.deckCMixLevel = 0.75f
                 engine.syncDeckTo(DeckId.C, _uiState.value.autoDj.masterDeck, snapPhase = true)
             }
             return
@@ -320,28 +371,14 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val ok = engine.syncDeckTo(deckId, refId, snapPhase = true)
             if (!ok) {
-                _uiState.update {
-                    it.copy(statusBanner = "Diferencia alta de BPM — usa 'Echo Slam', 'Backspin' o 'Calmita Glide'")
-                }
+                _uiState.update { it.copy(statusBanner = "Diferencia alta de BPM — usa filtro, Tempo Glide o corte seco") }
             }
         }
     }
 
-    // Real-time 3-Stem Toggle / Isolation Controls
-    fun toggleStemVocal(deckId: DeckId) {
-        val d = engine.deck(deckId)
-        d.stemVocal = if (d.stemVocal > 0.5f) 0.0f else 1.0f
-    }
-
-    fun toggleStemMelody(deckId: DeckId) {
-        val d = engine.deck(deckId)
-        d.stemMelody = if (d.stemMelody > 0.5f) 0.0f else 1.0f
-    }
-
-    fun toggleStemBeat(deckId: DeckId) {
-        val d = engine.deck(deckId)
-        d.stemBeat = if (d.stemBeat > 0.5f) 0.0f else 1.0f
-    }
+    fun toggleStemVocal(deckId: DeckId) { val d = engine.deck(deckId); d.stemVocal = if (d.stemVocal > 0.5f) 0f else 1f }
+    fun toggleStemMelody(deckId: DeckId) { val d = engine.deck(deckId); d.stemMelody = if (d.stemMelody > 0.5f) 0f else 1f }
+    fun toggleStemBeat(deckId: DeckId) { val d = engine.deck(deckId); d.stemBeat = if (d.stemBeat > 0.5f) 0f else 1f }
 
     fun setPlaybackRate(deckId: DeckId, rate: Float) {
         val deck = engine.deck(deckId)
@@ -349,10 +386,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         deck.playbackRate = rate.coerceIn(0.80f, 1.25f)
     }
 
-    fun setJogNudge(deckId: DeckId, delta: Float) {
-        engine.deck(deckId).jogNudgeRate = delta.coerceIn(-0.35f, 0.35f)
-    }
-
+    fun setJogNudge(deckId: DeckId, delta: Float) { engine.deck(deckId).jogNudgeRate = delta.coerceIn(-0.35f, 0.35f) }
     fun setEqLow(deckId: DeckId, v: Float) { engine.deck(deckId).eqLow = v.coerceIn(0f, 1f) }
     fun setEqMid(deckId: DeckId, v: Float) { engine.deck(deckId).eqMid = v.coerceIn(0f, 1f) }
     fun setEqHigh(deckId: DeckId, v: Float) { engine.deck(deckId).eqHigh = v.coerceIn(0f, 1f) }
@@ -361,24 +395,14 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleKillHigh(deckId: DeckId) { val d = engine.deck(deckId); d.killHigh = !d.killHigh }
     fun setFilter(deckId: DeckId, v: Float) { engine.deck(deckId).filterValue = v.coerceIn(-1f, 1f) }
     fun setChannelVolume(deckId: DeckId, v: Float) { engine.deck(deckId).channelVolume = v.coerceIn(0f, 1f) }
-
-    fun setDeckCMixLevel(v: Float) {
-        engine.deckCMixLevel = v.coerceIn(0f, 1f)
-    }
-
-    fun toggleLoop(deckId: DeckId, beats: Int) {
-        engine.deck(deckId).toggleLoop(beats)
-    }
+    fun setDeckCMixLevel(v: Float) { engine.deckCMixLevel = v.coerceIn(0f, 1f) }
+    fun toggleLoop(deckId: DeckId, beats: Int) { engine.deck(deckId).toggleLoop(beats) }
 
     fun setBeatFx(deckId: DeckId, fx: BeatFxType) {
         val d = engine.deck(deckId)
         when (fx) {
-            BeatFxType.VINYL_BRAKE -> {
-                d.triggerVinylBrake(!d.isVinylBraking)
-            }
-            BeatFxType.BACKSPIN -> {
-                d.triggerBackspin(580)
-            }
+            BeatFxType.VINYL_BRAKE -> d.triggerVinylBrake(!d.isVinylBraking)
+            BeatFxType.BACKSPIN -> d.triggerBackspin(560)
             else -> {
                 d.triggerVinylBrake(false)
                 d.activeFx = if (d.activeFx == fx) BeatFxType.NONE else fx
@@ -386,38 +410,68 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setFxWet(deckId: DeckId, wet: Float) {
-        engine.deck(deckId).fxWet = wet.coerceIn(0f, 1f)
-    }
+    fun setFxWet(deckId: DeckId, wet: Float) { engine.deck(deckId).fxWet = wet.coerceIn(0f, 1f) }
+    fun setCrossfader(value: Float) { engine.crossfader = value.coerceIn(-1f, 1f) }
+    fun setMasterVolume(value: Float) { engine.masterVolume = value.coerceIn(0f, 1.15f) }
+    fun clearBanner() { _uiState.update { it.copy(statusBanner = null) } }
 
-    fun setCrossfader(value: Float) {
-        engine.crossfader = value.coerceIn(-1f, 1f)
-    }
-
-    fun setMasterVolume(value: Float) {
-        engine.masterVolume = value.coerceIn(0f, 1.15f)
-    }
-
-    fun clearBanner() {
-        _uiState.update { it.copy(statusBanner = null) }
-    }
-
-    // ==================== LIBRARY & LOCAL AUDIO IMPORT ====================
+    // ==================== LIBRARY & STRICT USER-ONLY QUEUE ====================
 
     fun addToQueue(info: TrackInfo) {
         _uiState.update { cur ->
             val filtered = cur.queue.filterNot { it.id == info.id }
             cur.copy(
                 queue = listOf(info) + filtered,
-                statusBanner = "'${info.title}' puesta de primera en la cola"
+                statusBanner = "'${info.title}' en primer lugar de la cola"
             )
         }
         autoDj.invalidatePlan()
     }
 
     fun removeFromQueue(trackId: String) {
+        _uiState.update { cur -> cur.copy(queue = cur.queue.filterNot { it.id == trackId }) }
+        autoDj.invalidatePlan()
+    }
+
+    /**
+     * When real user songs arrive, purge ANY demo tracks from queue and idle decks so
+     * AURA AI mixes exclusively with the user's real music!
+     */
+    private suspend fun onboardUserTracks(fresh: List<TrackInfo>) {
+        if (fresh.isEmpty()) return
+
         _uiState.update { cur ->
-            cur.copy(queue = cur.queue.filterNot { it.id == trackId })
+            val existingIds = cur.userLibrary.map { it.id }.toSet()
+            val uniqueFresh = fresh.filterNot { it.id in existingIds }
+            val updatedUserLib = uniqueFresh + cur.userLibrary
+            // Purge demos from queue immediately!
+            val cleanQueue = (uniqueFresh + cur.queue.filterNot { it.isDemo }).distinctBy { it.id }
+            cur.copy(
+                userLibrary = updatedUserLib,
+                queue = cleanQueue,
+                includeDemosInAutoDj = false,
+                isLoading = false,
+                loadingMessage = "",
+                statusBanner = "${uniqueFresh.size} pista(s) agregada(s) • Demos excluidas del Auto-DJ"
+            )
+        }
+
+        // Evict any demo currently sitting in idle decks and preload user's first real track!
+        val realLib = _uiState.value.userLibrary
+        if (realLib.isNotEmpty() && (!engine.deckA.isPlaying && (engine.deckA.loadedTrack == null || engine.deckA.loadedTrack?.info?.isDemo == true))) {
+            try {
+                val firstPcm = resolvePcm(realLib[0])
+                engine.deckA.loadTrack(firstPcm, autoSeekMs = firstPcm.info.mixInMs)
+            } catch (_: Throwable) {}
+        }
+        if (realLib.size >= 2 && (!engine.deckB.isPlaying && (engine.deckB.loadedTrack == null || engine.deckB.loadedTrack?.info?.isDemo == true))) {
+            try {
+                val secondPcm = resolvePcm(realLib[1])
+                engine.deckB.loadTrack(secondPcm, autoSeekMs = secondPcm.info.mixInMs)
+            } catch (_: Throwable) {}
+        }
+        if (engine.deckC.loadedTrack?.info?.isDemo == true && !engine.deckC.isPlaying) {
+            engine.deckC.resetMixerNeutral()
         }
         autoDj.invalidatePlan()
     }
@@ -425,43 +479,28 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun importLocalUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, loadingMessage = "Importando ${uris.size} pista(s) locales...") }
+            _uiState.update { it.copy(isLoading = true, loadingMessage = "Importando ${uris.size} pista(s)...") }
             val ctx = getApplication<Application>()
             val imported = mutableListOf<TrackInfo>()
             for (uri in uris) {
                 try {
-                    try {
-                        ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    } catch (_: Throwable) {
-                    }
+                    try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
                     imported.add(AudioDecoder.readTrackMetadata(ctx, uri))
-                } catch (_: Throwable) {
-                }
+                } catch (_: Throwable) {}
             }
             if (imported.isNotEmpty()) {
-                _uiState.update { cur ->
-                    val existingIds = cur.library.map { it.id }.toSet()
-                    val fresh = imported.filterNot { it.id in existingIds }
-                    cur.copy(
-                        library = fresh + cur.library,
-                        queue = fresh + cur.queue,
-                        isLoading = false,
-                        loadingMessage = "",
-                        statusBanner = "${fresh.size} pista(s) local(es) agregadas — se analizarán al mezclar"
-                    )
-                }
-                autoDj.invalidatePlan()
+                onboardUserTracks(imported)
             } else {
-                _uiState.update {
-                    it.copy(isLoading = false, loadingMessage = "", statusBanner = "No se pudieron leer los archivos")
-                }
+                _uiState.update { it.copy(isLoading = false, loadingMessage = "", statusBanner = "No se pudieron leer los archivos") }
             }
         }
     }
 
-    fun scanDeviceMusicLibrary() {
+    fun scanDeviceMusicLibrary(silentIfEmpty: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, loadingMessage = "Escaneando música local del celular...") }
+            if (!silentIfEmpty) {
+                _uiState.update { it.copy(isLoading = true, loadingMessage = "Escaneando tu música local...") }
+            }
             val scanned = withContext(Dispatchers.IO) {
                 val list = mutableListOf<TrackInfo>()
                 val ctx = getApplication<Application>()
@@ -485,7 +524,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                         val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                         val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                         var count = 0
-                        while (cursor.moveToNext() && count < 60) {
+                        while (cursor.moveToNext() && count < 80) {
                             val id = cursor.getLong(idCol)
                             val title = cursor.getString(titleCol) ?: "Sin título"
                             val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Artista Local"
@@ -496,7 +535,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                                     id = "ms_$id",
                                     title = title,
                                     artist = artist,
-                                    genre = "Música Local",
+                                    genre = "Audio Local",
                                     bpm = 124f,
                                     camelotKey = "8A",
                                     musicalKey = "Auto",
@@ -527,27 +566,21 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                             count++
                         }
                     }
-                } catch (_: Throwable) {
-                }
+                } catch (_: Throwable) {}
                 list
             }
 
-            _uiState.update { cur ->
-                val existingIds = cur.library.map { it.id }.toSet()
-                val fresh = scanned.filterNot { it.id in existingIds }
-                cur.copy(
-                    library = fresh + cur.library,
-                    queue = if (fresh.isNotEmpty()) fresh.take(10) + cur.queue else cur.queue,
-                    isLoading = false,
-                    loadingMessage = "",
-                    statusBanner = if (fresh.isNotEmpty()) {
-                        "Encontradas ${fresh.size} canciones en tu celular"
-                    } else {
-                        "No se encontraron pistas nuevas (usa 'Importar MP3/WAV')"
-                    }
-                )
+            if (scanned.isNotEmpty()) {
+                onboardUserTracks(scanned)
+            } else if (!silentIfEmpty) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        loadingMessage = "",
+                        statusBanner = "No se encontraron canciones automáticas — usa 'Importar archivos'"
+                    )
+                }
             }
-            autoDj.invalidatePlan()
         }
     }
 

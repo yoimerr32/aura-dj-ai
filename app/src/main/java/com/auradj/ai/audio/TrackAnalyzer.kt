@@ -264,6 +264,14 @@ object TrackAnalyzer {
         val overallEnergy = (meanRms * 3.1f).coerceIn(0.18f, 1.0f)
         val vocalScore = (meanVocal * 2.2f).coerceIn(0.1f, 1.0f)
 
+        val highlightOut = MusicalHighlightAnalyzer.analyze(
+            pcmStereo = pcmStereo,
+            sampleRate = sampleRate,
+            bpm = bpm,
+            bpmConfidence = tempoResult.bpmConfidence,
+            firstBeatMs = firstBeatMs
+        )
+
         val hotCues = listOf(
             HotCue(0, mixInMs, "INTRO", 0xFF00E5FF),
             HotCue(1, dropMs, "DROP", 0xFFFF5E3A),
@@ -289,7 +297,11 @@ object TrackAnalyzer {
             vocalScore = vocalScore,
             sections = sections,
             waveform = normalizedWaveform,
-            hotCues = hotCues
+            hotCues = hotCues,
+            analysisVersion = com.auradj.ai.model.ANALYSIS_ALGO_VERSION,
+            highlights = highlightOut.highlights,
+            noveltyCurve = highlightOut.noveltyCurve,
+            repetitionScoreGlobal = highlightOut.repetitionScoreGlobal
         )
     }
 

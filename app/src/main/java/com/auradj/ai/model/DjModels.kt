@@ -4,6 +4,8 @@ import androidx.compose.runtime.Immutable
 import kotlin.math.max
 import kotlin.math.min
 
+const val ANALYSIS_ALGO_VERSION: Int = 2
+
 sealed class TrackSource {
     data class Demo(val demoId: String) : TrackSource()
     data class LocalUri(val uriString: String) : TrackSource()
@@ -58,6 +60,38 @@ data class SongSection(
 )
 
 /**
+ * Structural musical highlight classification estimated from real PCM features + self-similarity.
+ * Uses [UNKNOWN] honestly whenever evidence/confidence is insufficient.
+ */
+enum class HighlightType(val label: String, val isPrimaryHighlight: Boolean) {
+    POSSIBLE_CHORUS("Posible coro", true),
+    VOCAL_HOOK("Gancho vocal", true),
+    INSTRUMENTAL_HOOK("Gancho instrumental", true),
+    DROP("Drop principal", true),
+    ENERGY_PEAK("Pico de energía", true),
+    RHYTHMIC_GROOVE("Groove rítmico", false),
+    BREAKDOWN("Sección calma", false),
+    REPETITIVE_SECTION("Sección repetitiva", false),
+    LOW_INTEREST_SECTION("Baja actividad", false),
+    UNKNOWN("Sin confirmar", false)
+}
+
+@Immutable
+data class MusicalHighlight(
+    val startMs: Long,
+    val endMs: Long,
+    val highlightScore: Float,
+    val repetitionScore: Float,
+    val energyScore: Float,
+    val vocalScore: Float,
+    val noveltyScore: Float,
+    val confidence: Float,
+    val type: HighlightType
+) {
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+}
+
+/**
  * Computed musical analysis decoupled from raw file metadata.
  * Only exists when [TrackInfo.analysisState] == [AnalysisState.READY].
  */
@@ -80,23 +114,18 @@ data class MusicalAnalysis(
     val vocalScore: Float,
     val sections: List<SongSection>,
     val waveform: List<WaveformColumn>,
-    val hotCues: List<HotCue>
+    val hotCues: List<HotCue>,
+    val analysisVersion: Int = ANALYSIS_ALGO_VERSION,
+    val highlights: List<MusicalHighlight> = emptyList(),
+    val noveltyCurve: List<Float> = emptyList(),
+    val repetitionScoreGlobal: Float = 0f
 ) {
-    /**
-     * Weighted average vocal density over a specific [startMs, endMs] window.
-     */
     fun vocalDensityInRange(startMs: Long, endMs: Long): Float =
         weightedSectionMetric(startMs, endMs) { it.vocalDensity } ?: vocalScore
 
-    /**
-     * Weighted average bass density over a specific [startMs, endMs] window.
-     */
     fun bassDensityInRange(startMs: Long, endMs: Long): Float =
         weightedSectionMetric(startMs, endMs) { it.bassDensity } ?: 0.5f
 
-    /**
-     * Weighted average energy over a specific [startMs, endMs] window.
-     */
     fun energyInRange(startMs: Long, endMs: Long): Float =
         weightedSectionMetric(startMs, endMs) { it.energy } ?: energy
 
@@ -132,7 +161,12 @@ data class TrackInfo(
     val isDemo: Boolean = false,
     val analysisState: AnalysisState = AnalysisState.PENDING,
     val analysis: MusicalAnalysis? = null,
-    val analysisError: String? = null
+    val analysisError: String? = null,
+    val folderId: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val lastModifiedMs: Long = 0L,
+    val stableKey: String = "",
+    val isIndividualImport: Boolean = false
 ) {
     val isAnalysisReady: Boolean
         get() = analysisState == AnalysisState.READY && analysis != null
@@ -151,6 +185,9 @@ data class TrackInfo(
 
     val sections: List<SongSection>
         get() = if (isAnalysisReady) analysis?.sections.orEmpty() else emptyList()
+
+    val highlights: List<MusicalHighlight>
+        get() = if (isAnalysisReady) analysis?.highlights.orEmpty() else emptyList()
 
     val waveform: List<WaveformColumn>
         get() = if (isAnalysisReady) analysis?.waveform.orEmpty() else emptyList()
@@ -178,6 +215,35 @@ data class TrackInfo(
         }
 }
 
+enum class FolderStatus(val label: String) {
+    READY("Activa"),
+    SCANNING("Explorando..."),
+    PERMISSION_REVOKED("Sin permiso"),
+    MISSING("No encontrada"),
+    ERROR("Error")
+}
+
+@Immutable
+data class MusicFolderEntry(
+    val id: String,
+    val treeUri: String,
+    val displayName: String,
+    val includeSubfolders: Boolean = true,
+    val isSelected: Boolean = true,
+    val trackCount: Int = 0,
+    val status: FolderStatus = FolderStatus.READY,
+    val lastScannedMs: Long = 0L,
+    val errorMessage: String? = null
+)
+
+@Immutable
+data class FolderScanProgress(
+    val isScanning: Boolean = false,
+    val folderName: String = "",
+    val discoveredFiles: Int = 0,
+    val processedFiles: Int = 0
+)
+
 enum class DeckId { A, B, C }
 
 enum class AppMode { AUTO_DJ, PRO_DJ }
@@ -203,6 +269,65 @@ enum class BeatFxType(val label: String, val shortLabel: String) {
     VINYL_BRAKE("Tape Brake", "BRAKE")
 }
 
+/**
+ * Independent musical change-frequency pacing profile (decoupled from transition aggressiveness).
+ */
+enum class MixPacing(
+    val label: String,
+    val shortLabel: String,
+    val minSec: Int,
+    val preferredMinSec: Int,
+    val preferredMaxSec: Int,
+    val maxSec: Int
+) {
+    TURBO("Turbo", "Turbo", 30, 35, 52, 60),
+    PARTY("Fiesta", "Fiesta", 55, 65, 92, 105),
+    CLUB("Discoteca", "Club", 75, 90, 130, 150),
+    ADAPTIVE("Adaptativo", "Adapt.", 45, 80, 120, 180),
+    RELAXED("Relajado", "Relax", 120, 140, 200, 240),
+    FULL_TRACK("Completo", "Comp.", 180, 240, 360, 480),
+    CUSTOM("Personalizado", "Custom", 60, 75, 125, 140)
+}
+
+/**
+ * Persistent user session style preferences (Module 7).
+ */
+@Immutable
+data class SessionStylePreferences(
+    val pacing: MixPacing = MixPacing.ADAPTIVE,
+    val creativity: Int = 65,
+    val fxIntensity: Int = 45,
+    val protectHighlights: Boolean = true,
+    val avoidVocalOverlap: Boolean = true,
+    val preferSmoothMixes: Boolean = true,
+    val customMinSec: Int = 60,
+    val customMaxSec: Int = 140,
+    val harmonicFlowEnabled: Boolean = true
+) {
+    val safeCreativity: Int get() = creativity.coerceIn(0, 100)
+    val safeFxIntensity: Int get() = fxIntensity.coerceIn(0, 100)
+    val safeCustomMinSec: Int get() = customMinSec.coerceIn(20, 300)
+    val safeCustomMaxSec: Int get() = customMaxSec.coerceIn(safeCustomMinSec + 10, 420)
+}
+
+enum class QuickActionType(val label: String) {
+    NONE("Sin acción"),
+    MIX_SOON("Mezclar pronto"),
+    MIX_NOW("Mezclar ahora"),
+    LET_PLAY_MORE("Dejar sonar +30s"),
+    LET_FINISH("Dejar terminar"),
+    AFTER_CHORUS("Después del coro")
+}
+
+@Immutable
+data class ActiveQuickAction(
+    val type: QuickActionType,
+    val label: String,
+    val trackId: String,
+    val extraExtensionMs: Long = 0L,
+    val noticeMessage: String? = null
+)
+
 enum class DjEnergyBias(val label: String, val subtitle: String) {
     SMOOTH("Progresivo", "Transiciones largas, limpias y atmosféricas"),
     CLUB("Club Inteligente", "Equilibrio natural: mezcla orgánica, efectos creativos y cambios precisos"),
@@ -223,9 +348,6 @@ enum class AutoDjPhase(val label: String) {
     MIXING("Mezclando en vivo")
 }
 
-/**
- * Concrete transition strategy chosen after enforcing hard sync and timing constraints.
- */
 enum class TransitionStrategy(val label: String, val requiresBeatSync: Boolean) {
     BEATMATCHED_WEAVE("Mezcla rítmica EQ", true),
     SHORT_PHRASE_BLEND("Blend de frase corta", true),
@@ -241,9 +363,6 @@ enum class MixRiskLevel(val label: String) {
     HIGH("Alto")
 }
 
-/**
- * Synchronization evaluation produced by centralized [com.auradj.ai.audio.SyncPolicy].
- */
 @Immutable
 data class SyncDecision(
     val canSync: Boolean = false,
@@ -255,9 +374,6 @@ data class SyncDecision(
     val reason: String = "Sin datos de BPM"
 )
 
-/**
- * Versioned, self-validating transition plan bound strictly to the real outgoing & incoming tracks.
- */
 @Immutable
 data class ComposedMixPlan(
     val planGeneration: Long = 0L,
@@ -280,10 +396,16 @@ data class ComposedMixPlan(
     val syncDecision: SyncDecision = SyncDecision(),
     val energyBiasSnapshot: DjEnergyBias = DjEnergyBias.CLUB,
     val harmonicFlowSnapshot: Boolean = true,
+    val sessionStyleSnapshot: SessionStylePreferences = SessionStylePreferences(),
     val prepFx: BeatFxType = BeatFxType.NONE,
     val exitFx: BeatFxType = BeatFxType.ECHO,
     val handoffMode: String = "Salida con Echo",
+    val opportunityLabel: String = "",
     val selectionReason: String = "",
+    val playedAtPlanTimeMs: Long = 0L,
+    val targetPlayedDurationMs: Long = 90_000L,
+    val extendedReason: String? = null,
+    val extensionCount: Int = 0,
     val auxRole: AuxDeckRole = AuxDeckRole.STANDBY,
     val auxTrackId: String? = null,
     val auxTrackTitle: String = "",
@@ -352,15 +474,20 @@ data class AutoDjUiState(
     val enabled: Boolean = true,
     val phase: AutoDjPhase = AutoDjPhase.IDLE,
     val energyBias: DjEnergyBias = DjEnergyBias.CLUB,
+    val sessionStyle: SessionStylePreferences = SessionStylePreferences(),
     val auxRole: AuxDeckRole = AuxDeckRole.STANDBY,
     val harmonicFlowEnabled: Boolean = true,
     val masterDeck: DeckId = DeckId.A,
     val transitionProgress: Float = 0f,
     val countdownBeats: Int = 0,
+    val activePlayedMs: Long = 0L,
+    val estimatedSecondsToMix: Int = 0,
+    val incomingPrepStatus: String = "En espera",
+    val activeQuickAction: ActiveQuickAction? = null,
     val currentPlan: ComposedMixPlan? = null,
     val aiHeadline: String = "AURA AI en espera",
-    val aiDetail: String = "Agrega tu música local o inicia sesión para que la IA tome la cabina",
-    val aiCoachTip: String = "Sincroniza BPM o deja que AURA AI componga la siguiente transición.",
+    val aiDetail: String = "Selecciona una carpeta de música o inicia sesión para que la IA tome la cabina",
+    val aiCoachTip: String = "Ajusta el estilo de sesión o deja que AURA AI adapte el ritmo.",
     val aiLog: List<String> = emptyList(),
     val recommendedNextTrackId: String? = null,
     val recommendedMatchScore: Int = 0,
@@ -381,6 +508,9 @@ data class DjConsoleState(
     val masterBpm: Float? = null,
     val autoDj: AutoDjUiState = AutoDjUiState(),
     val analysisProgress: AnalysisProgressState = AnalysisProgressState(),
+    val folderScanProgress: FolderScanProgress = FolderScanProgress(),
+    val folders: List<MusicFolderEntry> = emptyList(),
+    val activeSourceSummary: String = "Sin música cargada",
     val userLibrary: List<TrackInfo> = emptyList(),
     val demoLibrary: List<TrackInfo> = emptyList(),
     val queue: List<TrackInfo> = emptyList(),

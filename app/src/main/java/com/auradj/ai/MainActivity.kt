@@ -87,6 +87,12 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
         if (uris.isNotEmpty()) viewModel.importLocalUris(uris)
     }
 
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) viewModel.addMusicFolder(treeUri)
+    }
+
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -108,6 +114,10 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
 
     fun triggerImportFiles() {
         filePickerLauncher.launch(arrayOf("audio/*"))
+    }
+
+    fun triggerAddFolder() {
+        folderPickerLauncher.launch(null)
     }
 
     LaunchedEffect(state.statusBanner) {
@@ -135,7 +145,31 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
                     onOpenLibrary = { showLibrary = true }
                 )
 
-                if (state.analysisProgress.isActive) {
+                if (state.folderScanProgress.isScanning) {
+                    val fProg = state.folderScanProgress
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0E141C))
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Explorando '${fProg.folderName}'...",
+                            color = AuraColors.DeckACyan,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${fProg.processedFiles} pistas",
+                            color = AuraColors.TextSecondary,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                } else if (state.analysisProgress.isActive) {
                     val prog = state.analysisProgress
                     val frac = if (prog.totalCount > 0) (prog.completedCount.toFloat() / prog.totalCount.toFloat()).coerceIn(0f, 1f) else 0f
                     Row(
@@ -169,6 +203,7 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
                             viewModel = viewModel,
                             isLandscape = isLandscape,
                             onOpenLibrary = { showLibrary = true },
+                            onAddFolder = { triggerAddFolder() },
                             onImportFiles = { triggerImportFiles() },
                             onScanDevice = { triggerScanDevice() }
                         )
@@ -187,6 +222,7 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
             LibraryOverlay(
                 state = state,
                 viewModel = viewModel,
+                onAddFolder = { triggerAddFolder() },
                 onImportFiles = { triggerImportFiles() },
                 onScanDevice = { triggerScanDevice() },
                 onClose = { showLibrary = false }

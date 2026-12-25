@@ -39,7 +39,8 @@ object AudioDecoder {
     const val MAX_DECODE_FRAMES = TARGET_SAMPLE_RATE * 60 * MAX_DECODE_MINUTES
 
     suspend fun readTrackMetadata(context: Context, uri: Uri): TrackInfo = withContext(Dispatchers.IO) {
-        var title = queryDisplayName(context, uri)?.substringBeforeLast('.') ?: "Track Local"
+        val (displayName, sizeBytes) = queryDisplayNameAndSize(context, uri)
+        var title = displayName?.substringBeforeLast('.') ?: "Track Local"
         var artist = "Biblioteca Local"
         var genre = ""
         var durationMs = 0L
@@ -62,17 +63,30 @@ object AudioDecoder {
             try { retriever.release() } catch (_: Throwable) {}
         }
 
+        val uriStr = uri.toString()
+        val stableKey = com.auradj.ai.data.FolderLibraryDeduplicator.computeStableFileKey(
+            displayName = displayName ?: title,
+            fileSizeBytes = sizeBytes,
+            lastModifiedMs = 0L,
+            fallbackUri = uriStr
+        )
+
         TrackInfo(
-            id = "local_${UUID.nameUUIDFromBytes(uri.toString().toByteArray())}",
+            id = "local_${UUID.nameUUIDFromBytes(uriStr.toByteArray())}",
             title = title,
             artist = artist,
             genre = genre,
             durationMs = durationMs,
-            source = TrackSource.LocalUri(uri.toString()),
+            source = TrackSource.LocalUri(uriStr),
             isDemo = false,
             analysisState = AnalysisState.PENDING,
             analysis = null,
-            analysisError = null
+            analysisError = null,
+            folderId = null,
+            fileSizeBytes = sizeBytes,
+            lastModifiedMs = 0L,
+            stableKey = stableKey,
+            isIndividualImport = true
         )
     }
 
@@ -285,13 +299,23 @@ object AudioDecoder {
         return dst
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
+    private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String?, Long> {
         return try {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)
+                    val size = if (!cursor.isNull(1)) cursor.getLong(1) else 0L
+                    name to size
+                } else null to 0L
+            } ?: (null to 0L)
         } catch (_: Throwable) {
-            null
+            null to 0L
         }
     }
 }

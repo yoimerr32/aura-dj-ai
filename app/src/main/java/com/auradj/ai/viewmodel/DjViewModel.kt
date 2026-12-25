@@ -16,18 +16,27 @@ import com.auradj.ai.audio.AudioDecoder
 import com.auradj.ai.audio.BackgroundAnalysisManager
 import com.auradj.ai.audio.DemoTrackGenerator
 import com.auradj.ai.audio.DjAudioEngine
+import com.auradj.ai.audio.FolderMusicScanner
 import com.auradj.ai.audio.MediaLibraryFilter
 import com.auradj.ai.audio.PcmMemoryCache
 import com.auradj.ai.audio.SyncMode
 import com.auradj.ai.audio.TrackAnalyzer
+import com.auradj.ai.data.FolderLibraryDeduplicator
+import com.auradj.ai.data.LibraryPersistence
+import com.auradj.ai.data.SqliteLibraryPersistence
 import com.auradj.ai.model.AnalysisState
 import com.auradj.ai.model.AppMode
 import com.auradj.ai.model.BeatFxType
 import com.auradj.ai.model.DeckId
 import com.auradj.ai.model.DjConsoleState
 import com.auradj.ai.model.DjEnergyBias
+import com.auradj.ai.model.FolderScanProgress
+import com.auradj.ai.model.FolderStatus
+import com.auradj.ai.model.MusicFolderEntry
 import com.auradj.ai.model.MusicalAnalysis
 import com.auradj.ai.model.PcmAudioTrack
+import com.auradj.ai.model.QuickActionType
+import com.auradj.ai.model.SessionStylePreferences
 import com.auradj.ai.model.TrackInfo
 import com.auradj.ai.model.TrackSource
 import kotlinx.coroutines.CancellationException
@@ -44,9 +53,15 @@ import kotlinx.coroutines.withContext
 
 class DjViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val persistence: LibraryPersistence = SqliteLibraryPersistence(application)
     private val engine = DjAudioEngine(44100)
     private val pcmCache = PcmMemoryCache(PcmMemoryCache.DEFAULT_MAX_BYTES)
     private val inFlightDecodes = HashMap<String, CompletableDeferred<PcmAudioTrack>>()
+
+    // Source-segregated track stores so active folders NEVER leak MediaStore or deselected folders
+    private val folderTracksByFolderId = LinkedHashMap<String, List<TrackInfo>>()
+    private val individualImports = mutableListOf<TrackInfo>()
+    private val mediaStoreScanned = mutableListOf<TrackInfo>()
 
     private val _uiState = MutableStateFlow(DjConsoleState())
     val uiState: StateFlow<DjConsoleState> = _uiState.asStateFlow()
@@ -63,6 +78,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     private fun getEligiblePool(): List<TrackInfo> {
         val s = _uiState.value
         return when {
+            s.folders.any { it.isSelected } -> s.userLibrary // Strictly active folders (+ individual imports), NEVER demos or MediaStore!
             s.userLibrary.isNotEmpty() && !s.includeDemosInAutoDj -> s.userLibrary
             s.userLibrary.isNotEmpty() && s.includeDemosInAutoDj -> s.userLibrary + s.demoLibrary
             else -> s.demoLibrary
@@ -103,9 +119,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
         },
-        onRequestPreload = { info, isAux ->
-            requestSilentPreload(info, isAux)
-        },
+        onRequestPreload = { info, isAux -> requestSilentPreload(info, isAux) },
         onIsPcmCached = { id -> pcmCache.contains(id) },
         onRequestAnalysisPriority = { tracks, userReqId ->
             val gen = analysisManager.currentGeneration()
@@ -176,7 +190,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     private fun initializeLibrary() {
         viewModelScope.launch {
             try {
-                // Phase 1.10: Load lightweight demo catalog ONLY — ZERO startup PCM synthesis!
+                // 1. Restore saved Session Style preferences from SQLite
+                val savedStyle = withContext(Dispatchers.IO) { persistence.loadSessionStyle() }
+                autoDj.setSessionStyle(savedStyle)
+
+                // 2. Load lightweight demo catalog (zero PCM synthesis at startup)
                 val demoCatalog = DemoTrackGenerator.getDemoCatalog()
                 _uiState.update {
                     it.copy(
@@ -186,14 +204,54 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
+                // 3. Restore registered SAF folders & stored tracks + cached analyses from SQLite!
+                val restoredFolders = withContext(Dispatchers.IO) { persistence.loadFolders() }
+                val restoredTracks = withContext(Dispatchers.IO) { persistence.loadAllStoredTracks() }
+
                 val ctx = getApplication<Application>()
-                val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.READ_MEDIA_AUDIO
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
+                val validatedFolders = restoredFolders.map { f ->
+                    val hasPerm = FolderMusicScanner.hasPersistedReadPermission(ctx, f.treeUri)
+                    if (!hasPerm) {
+                        val revoked = f.copy(
+                            status = FolderStatus.PERMISSION_REVOKED,
+                            errorMessage = "Permiso revocado. Vuelve a añadir la carpeta."
+                        )
+                        withContext(Dispatchers.IO) { persistence.upsertFolder(revoked) }
+                        revoked
+                    } else f
                 }
-                if (ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED) {
-                    scanDeviceMusicLibrary(silentIfEmpty = true)
+
+                synchronized(folderTracksByFolderId) {
+                    folderTracksByFolderId.clear()
+                    individualImports.clear()
+                    for (t in restoredTracks) {
+                        if (t.isIndividualImport || t.folderId == null) {
+                            individualImports.add(t)
+                        } else {
+                            val list = folderTracksByFolderId.getOrPut(t.folderId) { mutableListOf() }.toMutableList()
+                            list.add(t)
+                            folderTracksByFolderId[t.folderId] = list
+                        }
+                    }
+                }
+
+                if (validatedFolders.isNotEmpty() || individualImports.isNotEmpty()) {
+                    _uiState.update { it.copy(folders = validatedFolders) }
+                    rebuildActiveUserLibrary(preloadIdleDecks = true)
+                    // Background incremental refresh of selected valid folders to detect added/removed files
+                    validatedFolders.filter { it.isSelected && it.status == FolderStatus.READY }.forEach { folder ->
+                        refreshFolder(folder.id, silent = true)
+                    }
+                } else {
+                    // Only run MediaStore device scan automatically if user has NO folders configured
+                    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    } else {
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    }
+                    if (ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED) {
+                        scanDeviceMusicLibrary(silentIfEmpty = true)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -204,6 +262,262 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // ==================== MODULE 1: SAF FOLDER LIBRARY ====================
+
+    fun addMusicFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            try {
+                ctx.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+                // Provider may grant temporary access or already hold persisted grant
+            }
+
+            val uriStr = treeUri.toString()
+            val folderId = FolderLibraryDeduplicator.stableFolderId(uriStr)
+            val existing = _uiState.value.folders.firstOrNull { it.id == folderId }
+            val displayName = withContext(Dispatchers.IO) {
+                FolderMusicScanner.resolveFolderDisplayName(ctx, treeUri)
+            }
+
+            val folder = existing?.copy(
+                displayName = displayName,
+                isSelected = true,
+                status = FolderStatus.SCANNING,
+                errorMessage = null
+            ) ?: MusicFolderEntry(
+                id = folderId,
+                treeUri = uriStr,
+                displayName = displayName,
+                includeSubfolders = true,
+                isSelected = true,
+                trackCount = 0,
+                status = FolderStatus.SCANNING
+            )
+
+            withContext(Dispatchers.IO) { persistence.upsertFolder(folder) }
+            _uiState.update { cur ->
+                val others = cur.folders.filterNot { it.id == folderId }
+                cur.copy(folders = (others + folder).sortedBy { it.displayName.lowercase() })
+            }
+
+            refreshFolder(folderId, silent = false)
+        }
+    }
+
+    fun toggleFolderSelected(folderId: String) {
+        viewModelScope.launch {
+            val updated = _uiState.value.folders.map { f ->
+                if (f.id == folderId) f.copy(isSelected = !f.isSelected) else f
+            }
+            updated.firstOrNull { it.id == folderId }?.let { f ->
+                withContext(Dispatchers.IO) { persistence.upsertFolder(f) }
+            }
+            _uiState.update { it.copy(folders = updated) }
+            rebuildActiveUserLibrary(preloadIdleDecks = true)
+        }
+    }
+
+    fun selectOnlyFolder(folderId: String) {
+        viewModelScope.launch {
+            val updated = _uiState.value.folders.map { f ->
+                f.copy(isSelected = f.id == folderId)
+            }
+            withContext(Dispatchers.IO) {
+                updated.forEach { persistence.upsertFolder(it) }
+            }
+            _uiState.update { it.copy(folders = updated) }
+            rebuildActiveUserLibrary(preloadIdleDecks = true)
+            val targetName = updated.firstOrNull { it.id == folderId }?.displayName ?: "carpeta"
+            _uiState.update { it.copy(statusBanner = "Mezclando solo '$targetName'") }
+        }
+    }
+
+    fun toggleFolderIncludeSubfolders(folderId: String) {
+        viewModelScope.launch {
+            val target = _uiState.value.folders.firstOrNull { it.id == folderId } ?: return@launch
+            val toggled = target.copy(includeSubfolders = !target.includeSubfolders, status = FolderStatus.SCANNING)
+            withContext(Dispatchers.IO) { persistence.upsertFolder(toggled) }
+            _uiState.update { cur ->
+                cur.copy(folders = cur.folders.map { if (it.id == folderId) toggled else it })
+            }
+            refreshFolder(folderId, silent = false)
+        }
+    }
+
+    fun refreshFolder(folderId: String, silent: Boolean = false) {
+        viewModelScope.launch {
+            val folder = _uiState.value.folders.firstOrNull { it.id == folderId } ?: return@launch
+            val prevTracks = synchronized(folderTracksByFolderId) { folderTracksByFolderId[folderId].orEmpty() }
+
+            _uiState.update { cur ->
+                cur.copy(
+                    folders = cur.folders.map { if (it.id == folderId) it.copy(status = FolderStatus.SCANNING) else it },
+                    folderScanProgress = FolderScanProgress(true, folder.displayName, 0, 0)
+                )
+            }
+
+            val result = try {
+                FolderMusicScanner.scanFolder(
+                    context = getApplication(),
+                    folder = folder,
+                    persistence = persistence,
+                    previousTracks = prevTracks,
+                    onProgress = { discovered, processed ->
+                        _uiState.update {
+                            it.copy(folderScanProgress = FolderScanProgress(true, folder.displayName, discovered, processed))
+                        }
+                    },
+                    onIncrementalBatch = { batch ->
+                        synchronized(folderTracksByFolderId) {
+                            folderTracksByFolderId[folderId] = batch
+                        }
+                        if (folder.isSelected) {
+                            rebuildActiveUserLibrary(preloadIdleDecks = false)
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        folderScanProgress = FolderScanProgress(),
+                        statusBanner = "Error actualizando '${folder.displayName}': ${e.message}"
+                    )
+                }
+                return@launch
+            }
+
+            synchronized(folderTracksByFolderId) {
+                folderTracksByFolderId[folderId] = result.tracks
+            }
+            withContext(Dispatchers.IO) {
+                persistence.upsertFolder(result.folder)
+                persistence.replaceFolderTracks(folderId, result.tracks)
+            }
+
+            _uiState.update { cur ->
+                val banner = when {
+                    result.folder.status != FolderStatus.READY -> result.folder.errorMessage
+                    silent -> cur.statusBanner
+                    else -> "'${result.folder.displayName}': ${result.tracks.size} canciones" +
+                        (if (result.addedCount > 0 || result.removedCount > 0) " (+${result.addedCount}/-${result.removedCount})" else "")
+                }
+                cur.copy(
+                    folders = cur.folders.map { if (it.id == folderId) result.folder else it },
+                    folderScanProgress = FolderScanProgress(),
+                    statusBanner = banner
+                )
+            }
+
+            rebuildActiveUserLibrary(preloadIdleDecks = !silent)
+        }
+    }
+
+    /**
+     * Removes a folder from AURA's library WITHOUT deleting any original files on the device.
+     */
+    fun removeFolderFromLibrary(folderId: String) {
+        viewModelScope.launch {
+            val removedName = _uiState.value.folders.firstOrNull { it.id == folderId }?.displayName ?: "carpeta"
+            synchronized(folderTracksByFolderId) {
+                folderTracksByFolderId.remove(folderId)
+            }
+            withContext(Dispatchers.IO) {
+                persistence.deleteFolder(folderId)
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    folders = cur.folders.filterNot { it.id == folderId },
+                    statusBanner = "'$removedName' quitada de la biblioteca (archivos originales intactos)"
+                )
+            }
+            rebuildActiveUserLibrary(preloadIdleDecks = false)
+        }
+    }
+
+    private fun rebuildActiveUserLibrary(preloadIdleDecks: Boolean) {
+        val currentFolders = _uiState.value.folders
+        val activeTracks = synchronized(folderTracksByFolderId) {
+            FolderLibraryDeduplicator.buildActiveUserLibrary(
+                folders = currentFolders,
+                folderTracksByFolderId = folderTracksByFolderId,
+                individualImports = individualImports.toList(),
+                mediaStoreScanned = mediaStoreScanned.toList()
+            )
+        }
+
+        val activeIds = activeTracks.map { it.id }.toSet()
+        val selectedFolders = currentFolders.filter { it.isSelected && it.status != FolderStatus.PERMISSION_REVOKED }
+        val sourceSummary = when {
+            selectedFolders.size == 1 -> "Carpeta: ${selectedFolders.first().displayName} (${activeTracks.size})"
+            selectedFolders.size > 1 -> "${selectedFolders.size} carpetas activas (${activeTracks.size})"
+            activeTracks.isNotEmpty() -> "Biblioteca local (${activeTracks.size})"
+            else -> "Sin música cargada"
+        }
+
+        _uiState.update { cur ->
+            // Strictly purge any track from deselected folders or demos out of queue!
+            val preservedQueue = cur.queue.filter { it.id in activeIds }
+            val preservedIds = preservedQueue.map { it.id }.toSet()
+            val newlyAdded = activeTracks.filter { it.id !in preservedIds }
+            cur.copy(
+                userLibrary = activeTracks,
+                queue = preservedQueue + newlyAdded,
+                activeSourceSummary = sourceSummary,
+                includeDemosInAutoDj = false
+            )
+        }
+
+        // Evict idle decks holding deselected-folder tracks or demos so they can never sneak into mixes
+        if (engine.deckC.loadedTrack != null && !engine.deckC.isPlaying) {
+            val idC = engine.deckC.loadedTrack?.info?.id
+            if (idC != null && idC !in activeIds) engine.deckC.unloadTrack()
+        }
+        if (engine.deckB.loadedTrack != null && !engine.deckB.isPlaying) {
+            val idB = engine.deckB.loadedTrack?.info?.id
+            if (idB != null && idB !in activeIds) engine.deckB.unloadTrack()
+        }
+        if (engine.deckA.loadedTrack != null && !engine.deckA.isPlaying) {
+            val idA = engine.deckA.loadedTrack?.info?.id
+            if (idA != null && idA !in activeIds) engine.deckA.unloadTrack()
+        }
+
+        updatePinnedCacheIds()
+        pcmCache.clearUnpinned()
+        analysisManager.bumpGeneration()
+        autoDj.invalidatePlan("Fuentes activas actualizadas")
+
+        if (preloadIdleDecks && activeTracks.isNotEmpty()) {
+            viewModelScope.launch {
+                if (!engine.deckA.isPlaying && engine.deckA.loadedTrack == null) {
+                    try {
+                        val firstPcm = resolvePcm(activeTracks[0])
+                        engine.deckA.loadTrack(firstPcm, autoSeekMs = firstPcm.info.mixInMsOrZero)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {}
+                }
+                if (activeTracks.size >= 2 && !engine.deckB.isPlaying && engine.deckB.loadedTrack == null) {
+                    try {
+                        val secondPcm = resolvePcm(activeTracks[1])
+                        engine.deckB.loadTrack(secondPcm, autoSeekMs = secondPcm.info.mixInMsOrZero)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {}
+                }
+                updatePinnedCacheIds()
+            }
+        }
+        scheduleLibraryAnalysisPriorities()
+    }
+
+    // ==================== BACKGROUND ANALYSIS & PCM CACHE ====================
 
     private suspend fun performBackgroundAnalysis(track: TrackInfo): Pair<MusicalAnalysis, Long> {
         return when (val src = track.source) {
@@ -216,8 +530,19 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             is TrackSource.LocalUri -> {
-                // Decode & analyze without retaining heavy PCM buffer in memory during background pass
-                AudioDecoder.analyzeOnly(getApplication(), track)
+                // Check persistent SQLite analysis cache first!
+                val stableKey = track.stableKey.ifBlank { track.id }
+                val fromDb = withContext(Dispatchers.IO) {
+                    persistence.loadCachedAnalysis(stableKey, track.fileSizeBytes, track.lastModifiedMs)
+                }
+                if (fromDb != null) {
+                    return fromDb to track.durationMs
+                }
+                val (analysis, durMs) = AudioDecoder.analyzeOnly(getApplication(), track)
+                withContext(Dispatchers.IO) {
+                    persistence.saveCachedAnalysis(stableKey, track.fileSizeBytes, track.lastModifiedMs, analysis)
+                }
+                analysis to durMs
             }
         }
     }
@@ -230,19 +555,51 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         error: String?
     ) {
         var updatedTrack: TrackInfo? = null
-        _uiState.update { cur ->
-            fun updateList(list: List<TrackInfo>): List<TrackInfo> = list.map { t ->
-                if (t.id == trackId) {
-                    val merged = t.copy(
+        fun updateList(list: List<TrackInfo>): List<TrackInfo> = list.map { t ->
+            if (t.id == trackId) {
+                val merged = t.copy(
+                    durationMs = durationMs?.takeIf { it > 0L } ?: t.durationMs,
+                    analysisState = newState,
+                    analysis = if (newState == AnalysisState.READY) analysis else t.analysis,
+                    analysisError = error
+                )
+                updatedTrack = merged
+                merged
+            } else t
+        }
+
+        synchronized(folderTracksByFolderId) {
+            for (key in folderTracksByFolderId.keys.toList()) {
+                val cur = folderTracksByFolderId[key] ?: continue
+                if (cur.any { it.id == trackId }) {
+                    folderTracksByFolderId[key] = updateList(cur)
+                }
+            }
+            for (i in individualImports.indices) {
+                if (individualImports[i].id == trackId) {
+                    val t = individualImports[i]
+                    individualImports[i] = t.copy(
                         durationMs = durationMs?.takeIf { it > 0L } ?: t.durationMs,
                         analysisState = newState,
                         analysis = if (newState == AnalysisState.READY) analysis else t.analysis,
                         analysisError = error
                     )
-                    updatedTrack = merged
-                    merged
-                } else t
+                }
             }
+            for (i in mediaStoreScanned.indices) {
+                if (mediaStoreScanned[i].id == trackId) {
+                    val t = mediaStoreScanned[i]
+                    mediaStoreScanned[i] = t.copy(
+                        durationMs = durationMs?.takeIf { it > 0L } ?: t.durationMs,
+                        analysisState = newState,
+                        analysis = if (newState == AnalysisState.READY) analysis else t.analysis,
+                        analysisError = error
+                    )
+                }
+            }
+        }
+
+        _uiState.update { cur ->
             cur.copy(
                 userLibrary = updateList(cur.userLibrary),
                 queue = updateList(cur.queue)
@@ -259,10 +616,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Schedules background analysis following Phase 1.2 priority hierarchy:
-     * 1. Active decks, 2. User-requested next, 3. Top 4 queue, 4. Aux candidates, 5. Rest of library.
-     */
     private fun scheduleLibraryAnalysisPriorities(userRequestedId: String? = null) {
         val state = _uiState.value
         val gen = analysisManager.currentGeneration()
@@ -280,14 +633,11 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
 
         state.queue.take(4).forEach { items.add(it to AnalysisPriority.QUEUE_TOP_FOUR) }
         state.queue.drop(4).take(4).forEach { items.add(it to AnalysisPriority.AUX_CANDIDATE) }
-        getEligiblePool().forEach { items.add(it to AnalysisPriority.LIBRARY_BACKGROUND) }
+        getEligiblePool().take(60).forEach { items.add(it to AnalysisPriority.LIBRARY_BACKGROUND) }
 
         analysisManager.schedule(items, gen)
     }
 
-    /**
-     * Silent background preload for upcoming incoming / aux track (NEVER activates blocking modal spinner!).
-     */
     private fun requestSilentPreload(info: TrackInfo, isAux: Boolean) {
         if (pcmCache.contains(info.id)) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -297,15 +647,10 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                // Recovery handled cleanly by AutoDjController if preload fails
             }
         }
     }
 
-    /**
-     * Deduplicated, byte-budgeted PCM resolver.
-     * Never blocks the entire UI with a modal overlay during automatic preloading.
-     */
     private suspend fun resolvePcm(info: TrackInfo): PcmAudioTrack {
         pcmCache.get(info.id)?.let { cached ->
             val latestInfo = findTrackById(info.id)
@@ -330,16 +675,19 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        if (!isOwner) {
-            return deferred.await()
-        }
+        if (!isOwner) return deferred.await()
 
         return try {
             val latestInfo = findTrackById(info.id) ?: info
             val result = when (val src = latestInfo.source) {
                 is TrackSource.Demo -> DemoTrackGenerator.getOrGenerate(src.demoId)
                 is TrackSource.LocalUri -> {
-                    val existingAnalysis = latestInfo.analysis ?: analysisManager.getCachedAnalysis(latestInfo.id)
+                    val stableKey = latestInfo.stableKey.ifBlank { latestInfo.id }
+                    val existingAnalysis = latestInfo.analysis
+                        ?: analysisManager.getCachedAnalysis(latestInfo.id)
+                        ?: withContext(Dispatchers.IO) {
+                            persistence.loadCachedAnalysis(stableKey, latestInfo.fileSizeBytes, latestInfo.lastModifiedMs)
+                        }
                     if (existingAnalysis == null) {
                         applyTrackAnalysisUpdate(latestInfo.id, AnalysisState.ANALYZING, null, null, null)
                     }
@@ -350,6 +698,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     decoded.info.analysis?.let { analysis ->
                         analysisManager.putCachedAnalysis(latestInfo.id, analysis)
+                        withContext(Dispatchers.IO) {
+                            persistence.saveCachedAnalysis(stableKey, latestInfo.fileSizeBytes, latestInfo.lastModifiedMs, analysis)
+                        }
                         applyTrackAnalysisUpdate(latestInfo.id, AnalysisState.READY, analysis, decoded.durationMs, null)
                     }
                     decoded
@@ -377,9 +728,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Explicit opt-in to load demo session (synthesizes only the first 2 demos on demand).
-     */
     fun loadDemoSession() {
         viewModelScope.launch {
             val demos = _uiState.value.demoLibrary
@@ -394,7 +742,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         queue = demos.drop(1) + demos.first(),
-                        statusBanner = "Sesión demo cargada • Importa tu música real cuando quieras"
+                        statusBanner = "Sesión demo cargada • Agrega tus carpetas musicales cuando quieras"
                     )
                 }
                 autoDj.invalidatePlan("Sesión demo cargada")
@@ -406,10 +754,26 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ==================== MODE & AI CONTROLS ====================
+    // ==================== MODE, SESSION STYLE & QUICK ACTIONS ====================
 
     fun setAppMode(mode: AppMode) {
         _uiState.update { it.copy(mode = mode) }
+    }
+
+    fun updateSessionStyle(transform: (SessionStylePreferences) -> SessionStylePreferences) {
+        val next = transform(_uiState.value.autoDj.sessionStyle)
+        autoDj.setSessionStyle(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            persistence.saveSessionStyle(next)
+        }
+    }
+
+    fun triggerQuickAction(type: QuickActionType) {
+        autoDj.applyQuickAction(type)
+    }
+
+    fun cancelQuickAction() {
+        autoDj.cancelQuickAction()
     }
 
     fun toggleAutoDj() {
@@ -458,14 +822,20 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         engine.deckC.isPlaying = false
     }
 
-    fun triggerMixNow() {
-        autoDj.triggerImprovisedTransition()
-    }
+    fun triggerMixNow() = autoDj.applyQuickAction(QuickActionType.MIX_NOW)
 
-    fun setEnergyBias(bias: DjEnergyBias) = autoDj.setEnergyBias(bias)
+    fun setEnergyBias(bias: DjEnergyBias) {
+        autoDj.setEnergyBias(bias)
+        viewModelScope.launch(Dispatchers.IO) {
+            persistence.saveSessionStyle(autoDj.state.sessionStyle)
+        }
+    }
 
     fun setHarmonicFlowEnabled(enabled: Boolean) {
         autoDj.setHarmonicFlowEnabled(enabled)
+        viewModelScope.launch(Dispatchers.IO) {
+            persistence.saveSessionStyle(autoDj.state.sessionStyle)
+        }
         if (enabled) sortQueueHarmonically()
     }
 
@@ -484,7 +854,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _uiState.update { state ->
-            // Only READY tracks are scored; PENDING/ANALYZING stay after READY without fake scores
             val (ready, notReady) = state.queue.partition { it.isAnalysisReady }
             val sortedReady = ready.sortedByDescending { cand ->
                 TrackAnalyzer.computeMixCompatibility(curMaster, cand)?.score ?: -1
@@ -511,7 +880,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun loadTrackToDeck(info: TrackInfo, deckId: DeckId) {
         viewModelScope.launch {
             try {
-                // Allow manual playback immediately even if track was PENDING (decodes & analyzes cleanly)
                 val pcm = resolvePcm(info)
                 val target = engine.deck(deckId)
                 val startPos = if (deckId == DeckId.C) (pcm.info.analysis?.grooveLoopMs ?: 0L) else pcm.info.mixInMsOrZero
@@ -633,7 +1001,7 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun setMasterVolume(value: Float) { engine.masterVolume = value.coerceIn(0f, 1.15f) }
     fun clearBanner() { _uiState.update { it.copy(statusBanner = null) } }
 
-    // ==================== LIBRARY & STRICT USER-ONLY QUEUE ====================
+    // ==================== QUEUE, INDIVIDUAL IMPORT & EXPLICIT DEVICE SCAN ====================
 
     fun addToQueue(info: TrackInfo) {
         _uiState.update { cur ->
@@ -656,59 +1024,6 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
         scheduleLibraryAnalysisPriorities()
     }
 
-    /**
-     * Purges demo tracks from queue & idle decks (including Deck C!) when real user songs arrive,
-     * preloads Deck A cleanly and queues prioritized background analysis for the rest.
-     */
-    private suspend fun onboardUserTracks(fresh: List<TrackInfo>) {
-        if (fresh.isEmpty()) return
-
-        _uiState.update { cur ->
-            val existingIds = cur.userLibrary.map { it.id }.toSet()
-            val uniqueFresh = fresh.filterNot { it.id in existingIds }
-            val updatedUserLib = uniqueFresh + cur.userLibrary
-            val cleanQueue = (uniqueFresh + cur.queue.filterNot { it.isDemo }).distinctBy { it.id }
-            cur.copy(
-                userLibrary = updatedUserLib,
-                queue = cleanQueue,
-                includeDemosInAutoDj = false,
-                isLoading = false,
-                loadingMessage = "",
-                statusBanner = "${uniqueFresh.size} pista(s) agregada(s) • Analizando en segundo plano"
-            )
-        }
-
-        // Evict any demo from idle decks (including Deck C!) and free unpinned demo PCM buffers
-        if (engine.deckC.loadedTrack?.info?.isDemo == true && !engine.deckC.isPlaying) {
-            engine.deckC.unloadTrack()
-        }
-        val realLib = _uiState.value.userLibrary
-        if (realLib.isNotEmpty() && !engine.deckA.isPlaying && (engine.deckA.loadedTrack == null || engine.deckA.loadedTrack?.info?.isDemo == true)) {
-            try {
-                val firstPcm = resolvePcm(realLib[0])
-                engine.deckA.loadTrack(firstPcm, autoSeekMs = firstPcm.info.mixInMsOrZero)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-        }
-        if (realLib.size >= 2 && !engine.deckB.isPlaying && (engine.deckB.loadedTrack == null || engine.deckB.loadedTrack?.info?.isDemo == true)) {
-            try {
-                val secondPcm = resolvePcm(realLib[1])
-                engine.deckB.loadTrack(secondPcm, autoSeekMs = secondPcm.info.mixInMsOrZero)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
-        }
-
-        updatePinnedCacheIds()
-        pcmCache.clearUnpinned()
-        analysisManager.bumpGeneration()
-        autoDj.invalidatePlan("Nuevas pistas del usuario agregadas")
-        scheduleLibraryAnalysisPriorities()
-    }
-
     fun importLocalUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -717,20 +1032,37 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             for (uri in uris) {
                 try {
                     try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
-                    imported.add(AudioDecoder.readTrackMetadata(ctx, uri))
+                    val meta = AudioDecoder.readTrackMetadata(ctx, uri)
+                    val cached = withContext(Dispatchers.IO) {
+                        persistence.loadCachedAnalysis(meta.stableKey, meta.fileSizeBytes, meta.lastModifiedMs)
+                    }
+                    val hydrated = if (cached != null) {
+                        meta.copy(analysisState = AnalysisState.READY, analysis = cached)
+                    } else meta
+                    withContext(Dispatchers.IO) { persistence.upsertIndividualTrack(hydrated) }
+                    imported.add(hydrated)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
                 }
             }
             if (imported.isNotEmpty()) {
-                onboardUserTracks(imported)
+                synchronized(folderTracksByFolderId) {
+                    val existingKeys = individualImports.map { it.stableKey.ifBlank { it.id } }.toSet()
+                    individualImports.addAll(0, imported.filterNot { (it.stableKey.ifBlank { it.id }) in existingKeys })
+                }
+                rebuildActiveUserLibrary(preloadIdleDecks = true)
+                _uiState.update { it.copy(statusBanner = "${imported.size} pista(s) importada(s)") }
             } else {
                 _uiState.update { it.copy(statusBanner = "No se pudieron leer los archivos seleccionados") }
             }
         }
     }
 
+    /**
+     * Explicit general device scan (preserving v3.1.1 WhatsApp/voice-note filters).
+     * Never contaminates active SAF folder mode while folders are selected.
+     */
     fun scanDeviceMusicLibrary(silentIfEmpty: Boolean = false) {
         viewModelScope.launch {
             val scanned = withContext(Dispatchers.IO) {
@@ -829,15 +1161,15 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                                     isAlarm = isAlarm,
                                     isPodcast = isPodcast
                                 )
-                            ) {
-                                continue
-                            }
+                            ) continue
 
                             val title = rawTitle?.takeIf { it.isNotBlank() }
                                 ?: displayName?.substringBeforeLast('.')
                                 ?: "Sin título"
                             val artist = rawArtist?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista Local"
                             val contentUri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
+                            val stableKey = FolderLibraryDeduplicator.computeStableFileKey(displayName ?: title, 0L, 0L, contentUri.toString())
+                            val cached = persistence.loadCachedAnalysis(stableKey, 0L, 0L)
                             val rank = MediaLibraryFilter.musicRelevanceRank(relPath, dataPath, rawArtist, rawAlbum)
 
                             rankedList.add(
@@ -850,8 +1182,9 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                                         durationMs = durationMs,
                                         source = TrackSource.LocalUri(contentUri.toString()),
                                         isDemo = false,
-                                        analysisState = AnalysisState.PENDING,
-                                        analysis = null
+                                        analysisState = if (cached != null) AnalysisState.READY else AnalysisState.PENDING,
+                                        analysis = cached,
+                                        stableKey = stableKey
                                     ),
                                     rank = rank,
                                     dateAdded = dateAdded
@@ -871,10 +1204,21 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (scanned.isNotEmpty()) {
-                onboardUserTracks(scanned)
+                synchronized(folderTracksByFolderId) {
+                    mediaStoreScanned.clear()
+                    mediaStoreScanned.addAll(scanned)
+                }
+                if (_uiState.value.folders.any { it.isSelected }) {
+                    _uiState.update {
+                        it.copy(statusBanner = "${scanned.size} canciones escaneadas (desactiva carpetas para usarlas)")
+                    }
+                } else {
+                    rebuildActiveUserLibrary(preloadIdleDecks = true)
+                    _uiState.update { it.copy(statusBanner = "${scanned.size} canciones encontradas en el dispositivo") }
+                }
             } else if (!silentIfEmpty) {
                 _uiState.update {
-                    it.copy(statusBanner = "No se encontraron canciones automáticas — usa 'Importar MP3/WAV'")
+                    it.copy(statusBanner = "No se encontraron canciones automáticas — agrega una Carpeta musical")
                 }
             }
         }

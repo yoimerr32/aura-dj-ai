@@ -3,6 +3,7 @@ package com.auradj.ai.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -35,6 +38,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,6 +58,8 @@ import com.auradj.ai.model.DeckId
 import com.auradj.ai.model.DeckUiState
 import com.auradj.ai.model.DjConsoleState
 import com.auradj.ai.model.DjEnergyBias
+import com.auradj.ai.model.MixPacing
+import com.auradj.ai.model.QuickActionType
 import com.auradj.ai.ui.components.BeatPhaseLeds
 import com.auradj.ai.ui.components.JogWheelPlatter
 import com.auradj.ai.ui.components.ProCrossfader
@@ -69,6 +76,7 @@ fun AutoDjScreen(
     viewModel: DjViewModel,
     isLandscape: Boolean,
     onOpenLibrary: () -> Unit,
+    onAddFolder: () -> Unit,
     onImportFiles: () -> Unit,
     onScanDevice: () -> Unit
 ) {
@@ -89,7 +97,7 @@ fun AutoDjScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!hasAnyLoaded && state.userLibrary.isEmpty()) {
-                    StudioEmptyMusicCard(onImportFiles, onScanDevice) { viewModel.loadDemoSession() }
+                    StudioEmptyMusicCard(onAddFolder, onImportFiles, onScanDevice) { viewModel.loadDemoSession() }
                 }
                 StudioDirectorCard(state, viewModel)
                 DualDeckStageCard(state, viewModel, compact = true)
@@ -103,8 +111,8 @@ fun AutoDjScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                EnergyBiasCard(state, viewModel)
-                StudioQueueCard(state, viewModel, onOpenLibrary, onImportFiles)
+                SessionStyleCard(state, viewModel)
+                StudioQueueCard(state, viewModel, onOpenLibrary, onAddFolder)
             }
         }
     } else {
@@ -116,13 +124,13 @@ fun AutoDjScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!hasAnyLoaded && state.userLibrary.isEmpty()) {
-                StudioEmptyMusicCard(onImportFiles, onScanDevice) { viewModel.loadDemoSession() }
+                StudioEmptyMusicCard(onAddFolder, onImportFiles, onScanDevice) { viewModel.loadDemoSession() }
             }
             StudioDirectorCard(state, viewModel)
             DualDeckStageCard(state, viewModel, compact = false)
             CrossfaderStudioCard(state, viewModel)
-            EnergyBiasCard(state, viewModel)
-            StudioQueueCard(state, viewModel, onOpenLibrary, onImportFiles)
+            SessionStyleCard(state, viewModel)
+            StudioQueueCard(state, viewModel, onOpenLibrary, onAddFolder)
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -130,6 +138,7 @@ fun AutoDjScreen(
 
 @Composable
 private fun StudioEmptyMusicCard(
+    onAddFolder: () -> Unit,
     onImportFiles: () -> Unit,
     onScanDevice: () -> Unit,
     onTryDemos: () -> Unit
@@ -148,30 +157,39 @@ private fun StudioEmptyMusicCard(
             Text("Carga tu biblioteca musical", color = AuraColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
         Text(
-            text = "Importa tus canciones en MP3, WAV, M4A o FLAC. AURA AI analizará cada tema y mezclará exclusivamente con tu música.",
+            text = "Selecciona carpetas completas de música o importa canciones en MP3, WAV, M4A o FLAC. AURA AI analizará cada tema y mezclará exclusivamente con tu música.",
             color = AuraColors.TextSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp
         )
+        Button(
+            onClick = onAddFolder,
+            colors = ButtonDefaults.buttonColors(containerColor = AuraColors.DeckACyan, contentColor = Color.Black),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp)
+        ) {
+            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Seleccionar carpeta de música", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            OutlinedButton(
                 onClick = onImportFiles,
-                colors = ButtonDefaults.buttonColors(containerColor = AuraColors.TextPrimary, contentColor = Color.Black),
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f).height(40.dp)
+                modifier = Modifier.weight(1f).height(38.dp)
             ) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Importar archivos", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = AuraColors.TextPrimary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Archivos", color = AuraColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
             }
             OutlinedButton(
                 onClick = onScanDevice,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.weight(1f).height(40.dp)
+                modifier = Modifier.weight(1f).height(38.dp)
             ) {
-                Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = AuraColors.TextPrimary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Escanear celular", color = AuraColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = AuraColors.TextPrimary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Escanear celular", color = AuraColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
             }
         }
         Text(
@@ -305,41 +323,100 @@ private fun StudioDirectorCard(state: DjConsoleState, viewModel: DjViewModel) {
                 }
             }
         } else if (plan != null && isPlayingAny) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(7.dp))
                     .background(Color(0xFF0C0E14))
                     .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(7.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
                         text = "Siguiente: ${plan.incomingTrackTitle}",
                         color = AuraColors.TextPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${plan.handoffMode} • ${formatTimeMs(plan.triggerAtMs)}" +
+                        text = "En ${auto.estimatedSecondsToMix}s",
+                        color = AuraColors.AiViolet,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Escuchado ${formatTimeMs(auto.activePlayedMs)} • ${plan.handoffMode}",
+                        color = AuraColors.TextSecondary,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = auto.incomingPrepStatus,
+                        color = AuraColors.SyncEmerald,
+                        fontSize = 9.5.sp,
+                        maxLines = 1
+                    )
+                }
+                if (plan.opportunityLabel.isNotBlank()) {
+                    Text(
+                        text = "Oportunidad: ${plan.opportunityLabel}" +
                             (if (plan.auxRole != AuxDeckRole.STANDBY) " • Aux C: ${plan.auxRole.label}" else ""),
                         color = AuraColors.TextMuted,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = "-${auto.countdownBeats} B",
-                    color = AuraColors.AiViolet,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
+            }
+        }
+
+        // Active Quick Action pill with Cancel button
+        auto.activeQuickAction?.let { qa ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(AuraColors.AiVioletDim)
+                    .border(1.dp, AuraColors.AiViolet.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(qa.label, color = AuraColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    qa.noticeMessage?.let { note ->
+                        Text(note, color = AuraColors.TextSecondary, fontSize = 9.5.sp, maxLines = 2)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF151822))
+                        .clickable { viewModel.cancelQuickAction() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = AuraColors.TextSecondary, modifier = Modifier.size(12.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Cancelar", color = AuraColors.TextSecondary, fontSize = 9.5.sp)
+                }
             }
         }
 
@@ -360,7 +437,7 @@ private fun StudioDirectorCard(state: DjConsoleState, viewModel: DjViewModel) {
             }
 
             Button(
-                onClick = { viewModel.triggerMixNow() },
+                onClick = { viewModel.triggerQuickAction(QuickActionType.MIX_NOW) },
                 colors = ButtonDefaults.buttonColors(containerColor = AuraColors.AiVioletDim, contentColor = AuraColors.TextPrimary),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
@@ -371,6 +448,29 @@ private fun StudioDirectorCard(state: DjConsoleState, viewModel: DjViewModel) {
                 Icon(Icons.Rounded.SkipNext, contentDescription = null, tint = AuraColors.AiViolet, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(5.dp))
                 Text("Mezclar Ahora", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Quick Actions Strip (Module 7)
+        if (isPlayingAny && !isMixing) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QuickActionChip("Mezclar pronto", auto.activeQuickAction?.type == QuickActionType.MIX_SOON) {
+                    viewModel.triggerQuickAction(QuickActionType.MIX_SOON)
+                }
+                QuickActionChip("Después del coro", auto.activeQuickAction?.type == QuickActionType.AFTER_CHORUS) {
+                    viewModel.triggerQuickAction(QuickActionType.AFTER_CHORUS)
+                }
+                QuickActionChip("Dejar +30s", auto.activeQuickAction?.type == QuickActionType.LET_PLAY_MORE) {
+                    viewModel.triggerQuickAction(QuickActionType.LET_PLAY_MORE)
+                }
+                QuickActionChip("Dejar terminar", auto.activeQuickAction?.type == QuickActionType.LET_FINISH) {
+                    viewModel.triggerQuickAction(QuickActionType.LET_FINISH)
+                }
             }
         }
     }
@@ -569,8 +669,27 @@ private fun CrossfaderStudioCard(state: DjConsoleState, viewModel: DjViewModel) 
 }
 
 @Composable
-private fun EnergyBiasCard(state: DjConsoleState, viewModel: DjViewModel) {
-    val auto = state.autoDj
+private fun QuickActionChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) AuraColors.AiVioletDim else Color(0xFF0C0E14))
+            .border(1.dp, if (active) AuraColors.AiViolet else AuraColors.BorderSubtle, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (active) AuraColors.TextPrimary else AuraColors.TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun SessionStyleCard(state: DjConsoleState, viewModel: DjViewModel) {
+    val style = state.autoDj.sessionStyle
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -578,58 +697,177 @@ private fun EnergyBiasCard(state: DjConsoleState, viewModel: DjViewModel) {
             .background(AuraColors.SurfaceCard)
             .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(12.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("CRITERIO CREATIVO IA", color = AuraColors.TextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+            Text("ESTILO DE SESIÓN", color = AuraColors.TextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
             Text(
-                text = if (auto.harmonicFlowEnabled) "Armonía Camelot ON" else "Orden libre",
-                color = if (auto.harmonicFlowEnabled) AuraColors.SyncEmerald else AuraColors.TextMuted,
+                text = if (style.harmonicFlowEnabled) "Armonía Camelot ON" else "Orden libre",
+                color = if (style.harmonicFlowEnabled) AuraColors.SyncEmerald else AuraColors.TextMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.clickable { viewModel.setHarmonicFlowEnabled(!auto.harmonicFlowEnabled) }
+                modifier = Modifier.clickable { viewModel.setHarmonicFlowEnabled(!style.harmonicFlowEnabled) }
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF0C0E14))
-                .border(1.dp, AuraColors.BorderSubtle, RoundedCornerShape(8.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            DjEnergyBias.entries.forEach { bias ->
-                val sel = auto.energyBias == bias
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (sel) AuraColors.SurfaceElevated else Color.Transparent)
-                        .clickable { viewModel.setEnergyBias(bias) }
-                        .padding(vertical = 8.dp)
-                ) {
-                    Text(
-                        text = bias.label,
-                        color = if (sel) AuraColors.TextPrimary else AuraColors.TextMuted,
-                        fontSize = 10.5.sp,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1
-                    )
+        // 1. Frecuencia de cambios (7 pacing modes)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Frecuencia de cambios", color = AuraColors.TextMuted, fontSize = 10.sp)
+                val rangeText = when (style.pacing) {
+                    MixPacing.FULL_TRACK -> "Casi completa"
+                    MixPacing.CUSTOM -> "${style.safeCustomMinSec}–${style.safeCustomMaxSec}s"
+                    else -> "${style.pacing.minSec}–${style.pacing.maxSec}s"
+                }
+                Text("${style.pacing.label} ($rangeText)", color = AuraColors.DeckACyan, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MixPacing.entries.forEach { pacing ->
+                    val sel = style.pacing == pacing
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (sel) AuraColors.SurfaceElevated else Color(0xFF0C0E14))
+                            .border(1.dp, if (sel) AuraColors.DeckACyan else AuraColors.BorderSubtle, RoundedCornerShape(6.dp))
+                            .clickable { viewModel.updateSessionStyle { it.copy(pacing = pacing) } }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = pacing.shortLabel,
+                            color = if (sel) AuraColors.TextPrimary else AuraColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
                 }
             }
         }
 
+        if (style.pacing == MixPacing.CUSTOM) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CompactStyleSlider(
+                    label = "Mín",
+                    valueText = "${style.safeCustomMinSec}s",
+                    value = style.safeCustomMinSec.toFloat(),
+                    range = 20f..240f,
+                    accent = AuraColors.DeckACyan,
+                    onValueChange = { v ->
+                        val minS = v.toInt()
+                        viewModel.updateSessionStyle { it.copy(customMinSec = minS, customMaxSec = maxOf(it.customMaxSec, minS + 15)) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactStyleSlider(
+                    label = "Máx",
+                    valueText = "${style.safeCustomMaxSec}s",
+                    value = style.safeCustomMaxSec.toFloat(),
+                    range = 40f..360f,
+                    accent = AuraColors.DeckACyan,
+                    onValueChange = { v ->
+                        val maxS = v.toInt()
+                        viewModel.updateSessionStyle { it.copy(customMaxSec = maxS, customMinSec = minOf(it.customMinSec, maxS - 15)) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 2 & 3. Creatividad (0..100) + Intensidad de efectos (0..100)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CompactStyleSlider(
+                label = "Creatividad",
+                valueText = "${style.safeCreativity}",
+                value = style.safeCreativity.toFloat(),
+                range = 0f..100f,
+                accent = AuraColors.AiViolet,
+                onValueChange = { v -> viewModel.updateSessionStyle { it.copy(creativity = v.toInt()) } },
+                modifier = Modifier.weight(1f)
+            )
+            CompactStyleSlider(
+                label = "Efectos",
+                valueText = "${style.safeFxIntensity}",
+                value = style.safeFxIntensity.toFloat(),
+                range = 0f..100f,
+                accent = AuraColors.DeckBCoral,
+                onValueChange = { v -> viewModel.updateSessionStyle { it.copy(fxIntensity = v.toInt()) } },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // 3 Musical Protection Toggles
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StyleToggleChip("Proteger destacados", style.protectHighlights) {
+                viewModel.updateSessionStyle { it.copy(protectHighlights = !it.protectHighlights) }
+            }
+            StyleToggleChip("Evitar voces", style.avoidVocalOverlap) {
+                viewModel.updateSessionStyle { it.copy(avoidVocalOverlap = !it.avoidVocalOverlap) }
+            }
+            StyleToggleChip("Mezclas suaves", style.preferSmoothMixes) {
+                viewModel.updateSessionStyle { it.copy(preferSmoothMixes = !it.preferSmoothMixes) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactStyleSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = AuraColors.TextMuted, fontSize = 9.5.sp)
+            Text(valueText, color = accent, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = AuraColors.SurfaceElevated
+            ),
+            modifier = Modifier.height(26.dp)
+        )
+    }
+}
+
+@Composable
+private fun StyleToggleChip(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (enabled) AuraColors.SyncEmerald.copy(alpha = 0.14f) else Color(0xFF0C0E14))
+            .border(1.dp, if (enabled) AuraColors.SyncEmerald.copy(alpha = 0.55f) else AuraColors.BorderSubtle, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
         Text(
-            text = auto.energyBias.subtitle,
-            color = AuraColors.TextMuted,
-            fontSize = 11.sp
+            text = label,
+            color = if (enabled) AuraColors.SyncEmerald else AuraColors.TextMuted,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }
@@ -639,7 +877,7 @@ private fun StudioQueueCard(
     state: DjConsoleState,
     viewModel: DjViewModel,
     onOpenLibrary: () -> Unit,
-    onImportFiles: () -> Unit
+    onAddFolder: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -655,16 +893,25 @@ private fun StudioQueueCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "PRÓXIMAS EN CABINA (${state.queue.size})",
-                color = AuraColors.TextSecondary,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "PRÓXIMAS EN CABINA (${state.queue.size})",
+                    color = AuraColors.TextSecondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = state.activeSourceSummary,
+                    color = AuraColors.TextMuted,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 SmallStudioAction(Icons.Rounded.Shuffle, "Ordenar", AuraColors.TextSecondary) { viewModel.sortQueueHarmonically() }
-                SmallStudioAction(Icons.Rounded.FolderOpen, "Importar", AuraColors.DeckACyan, onImportFiles)
+                SmallStudioAction(Icons.Rounded.CreateNewFolder, "Carpeta", AuraColors.DeckACyan, onAddFolder)
                 SmallStudioAction(Icons.Rounded.LibraryMusic, "Biblioteca", AuraColors.TextPrimary, onOpenLibrary)
             }
         }

@@ -272,4 +272,148 @@ class OfflineDspRendererTest {
         assertTrue("Max sample-to-sample step should have no hard click (<0.45, measured=$maxSampleStep)", maxSampleStep < 0.45f)
         assertTrue("Echo tail MUST survive crossfader move to opposite deck (RMS=$postCrossfaderTailRms)", postCrossfaderTailRms > 0.02)
     }
+
+    @Test
+    fun offlineDspTest03_endToEndPlannerToAudioRenderCompatibleAndIncompatible() {
+        // 1. Compatible pair (126 -> 128 BPM): plan with MixPlanner.buildMixPlan, then execute on real DjAudioEngine
+        val pcmA = generateTonePcm(220.0, durationSec = 14, amp = 0.48)
+        val pcmB = generateTonePcm(330.0, durationSec = 14, amp = 0.48)
+        val trackA = wrapTrack("e2e_compat_a", pcmA, bpm = 126f)
+        val trackB = wrapTrack("e2e_compat_b", pcmB, bpm = 128f)
+
+        val compatPlan = com.auradj.ai.ai.MixPlanner.buildMixPlan(
+            outgoingTrack = trackA.info,
+            incomingTrack = trackB.info,
+            playbackContext = com.auradj.ai.ai.PlaybackContext(
+                outgoingDeck = DeckId.A,
+                incomingDeck = DeckId.B,
+                outgoingPositionMs = 1_000L,
+                outgoingDurationMs = trackA.info.durationMs,
+                outgoingEffectiveBpm = 126f,
+                audiblePlayedMs = 1_000L
+            ),
+            userPreferences = com.auradj.ai.ai.AutoDjUserPreferences(
+                sessionStyle = com.auradj.ai.model.SessionStylePreferences(
+                    pacing = com.auradj.ai.model.MixPacing.PARTY,
+                    preferSmoothMixes = true
+                )
+            ),
+            rng = kotlin.random.Random(320)
+        )
+        assertTrue("Compatible 126->128 must plan synced mix", compatPlan.syncDecision.canSync)
+
+        val engine = DjAudioEngine(sampleRate)
+        engine.deckA.loadTrack(trackA, autoSeekMs = 0L)
+        engine.deckB.loadTrack(trackB, autoSeekMs = 0L)
+        val synced = engine.syncDeckTo(DeckId.B, DeckId.A)
+        assertTrue("Engine syncDeckTo must succeed for 126->128", synced)
+
+        engine.crossfader = -1.0f
+        engine.deckA.isPlaying = true
+        engine.deckB.isPlaying = true
+
+        val mixL = FloatArray(blockSize)
+        val mixR = FloatArray(blockSize)
+        val mixBlocks = 260 // ~3.0 seconds progressive EQ bass-swap blend
+        var nanInf = 0
+        var peak = 0f
+        var maxStep = 0f
+        var maxBlockRmsJump = 0f
+        var prevL = 0f
+        var prevBlockRms = -1f
+        var silenceRun = 0
+        var maxSilenceRun = 0
+
+        for (b in 0 until mixBlocks) {
+            val t = b.toFloat() / (mixBlocks - 1)
+            engine.crossfader = -1.0f + 2.0f * t
+            // Smooth bass swap around t=0.50
+            engine.deckA.eqLow = (1f - ((t - 0.35f) / 0.30f).coerceIn(0f, 1f) * 0.85f)
+            engine.deckB.eqLow = (0.15f + ((t - 0.35f) / 0.30f).coerceIn(0f, 1f) * 0.85f)
+            engine.renderMasterBlock(mixL, mixR, blockSize)
+
+            var sq = 0.0
+            for (i in 0 until blockSize) {
+                val l = mixL[i]; val r = mixR[i]
+                if (l.isNaN() || l.isInfinite() || r.isNaN() || r.isInfinite()) nanInf++
+                peak = max(peak, max(abs(l), abs(r)))
+                if (b > 2) maxStep = max(maxStep, abs(l - prevL))
+                prevL = l
+                sq += l * l
+                if (abs(l) < 0.001f && abs(r) < 0.001f) {
+                    silenceRun++
+                    if (silenceRun > maxSilenceRun) maxSilenceRun = silenceRun
+                } else {
+                    silenceRun = 0
+                }
+            }
+            val blockRms = sqrt(sq / blockSize).toFloat()
+            if (prevBlockRms >= 0f && b > 3) {
+                maxBlockRmsJump = max(maxBlockRmsJump, abs(blockRms - prevBlockRms))
+            }
+            prevBlockRms = blockRms
+        }
+
+        // 2. Incompatible pair (94 -> 128 BPM): verify planner chooses non-beatmatched strategy & renders cleanly with Echo Out tail
+        val track94 = wrapTrack("e2e_rg94", generateTonePcm(200.0, durationSec = 14, amp = 0.48), bpm = 94f)
+        val track128 = wrapTrack("e2e_gu128", generateTonePcm(400.0, durationSec = 14, amp = 0.48), bpm = 128f)
+        val incompPlan = com.auradj.ai.ai.MixPlanner.buildMixPlan(
+            outgoingTrack = track94.info,
+            incomingTrack = track128.info,
+            playbackContext = com.auradj.ai.ai.PlaybackContext(DeckId.A, DeckId.B, 1_000L, track94.info.durationMs, 94f, audiblePlayedMs = 1_000L),
+            userPreferences = com.auradj.ai.ai.AutoDjUserPreferences(),
+            rng = kotlin.random.Random(321)
+        )
+        assertTrue("94->128 must NEVER beatmatch", !incompPlan.syncDecision.canSync && incompPlan.strategy != com.auradj.ai.model.TransitionStrategy.BEATMATCHED_WEAVE)
+
+        val engine2 = DjAudioEngine(sampleRate)
+        engine2.deckA.loadTrack(track94, autoSeekMs = 0L)
+        engine2.deckB.loadTrack(track128, autoSeekMs = 0L)
+        engine2.crossfader = -1.0f
+        engine2.deckA.isPlaying = true
+        var incompMaxSilence = 0
+        var incompSilRun = 0
+        var incompPeak = 0f
+        for (b in 0 until 200) {
+            if (b == 60) {
+                engine2.deckA.activeFx = BeatFxType.ECHO
+                engine2.deckA.fxWet = 0.82f
+            }
+            if (b == 110) {
+                engine2.deckB.isPlaying = true
+                engine2.crossfader = 1.0f
+                engine2.deckA.activeFx = BeatFxType.NONE
+                engine2.deckA.isPlaying = false
+            }
+            engine2.renderMasterBlock(mixL, mixR, blockSize)
+            for (i in 0 until blockSize) {
+                val l = mixL[i]; val r = mixR[i]
+                if (l.isNaN() || l.isInfinite() || r.isNaN() || r.isInfinite()) nanInf++
+                incompPeak = max(incompPeak, max(abs(l), abs(r)))
+                if (abs(l) < 0.001f && abs(r) < 0.001f) {
+                    incompSilRun++
+                    if (incompSilRun > incompMaxSilence) incompMaxSilence = incompSilRun
+                } else {
+                    incompSilRun = 0
+                }
+            }
+        }
+
+        val compatSilenceMs = maxSilenceRun * 1000.0 / sampleRate
+        val incompSilenceMs = incompMaxSilence * 1000.0 / sampleRate
+        println(
+            "E2E PLANNER->DSP METRICS: compatStrategy=${compatPlan.strategy}, compatPeak=${"%.4f".format(peak)}, " +
+                "compatMaxStep=${"%.4f".format(maxStep)}, maxBlockRmsJump=${"%.4f".format(maxBlockRmsJump)}, " +
+                "compatSilenceMs=${"%.2f".format(compatSilenceMs)}, incompStrategy=${incompPlan.strategy}, " +
+                "incompPeak=${"%.4f".format(incompPeak)}, incompSilenceMs=${"%.2f".format(incompSilenceMs)}, nanInf=$nanInf"
+        )
+
+        assertEquals(0, nanInf)
+        assertTrue("Compat peak <= 1.0 ($peak)", peak <= 1.0f)
+        assertTrue("Incomp peak <= 1.0 ($incompPeak)", incompPeak <= 1.0f)
+        assertTrue("No click spikes (<0.35, got $maxStep)", maxStep < 0.35f)
+        assertTrue("No abrupt block RMS jumps (<0.18, got $maxBlockRmsJump)", maxBlockRmsJump < 0.18f)
+        assertTrue("Zero involuntary silence in compat blend (<15ms, got $compatSilenceMs)", compatSilenceMs < 15.0)
+        assertTrue("Zero involuntary silence in incomp Echo Out (<20ms, got $incompSilenceMs)", incompSilenceMs < 20.0)
+    }
 }

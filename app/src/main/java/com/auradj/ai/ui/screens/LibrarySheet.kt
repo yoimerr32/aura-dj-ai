@@ -179,6 +179,10 @@ fun LibraryOverlay(
                             viewModel.loadTrackToDeck(track, DeckId.B)
                             onClose()
                         },
+                        onLoadC = {
+                            viewModel.loadTrackToDeck(track, DeckId.C)
+                            onClose()
+                        },
                         onQueueAction = {
                             if (tab == 1) viewModel.removeFromQueue(track.id)
                             else viewModel.addToQueue(track)
@@ -229,6 +233,7 @@ private fun LibraryTrackRow(
     isQueueTab: Boolean,
     onLoadA: () -> Unit,
     onLoadB: () -> Unit,
+    onLoadC: () -> Unit,
     onQueueAction: () -> Unit
 ) {
     val compat = remember(track.id, masterTrack?.id) {
@@ -298,9 +303,10 @@ private fun LibraryTrackRow(
 
         Spacer(Modifier.width(6.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             SmallDeckButton("A", AuraColors.DeckACyan, onLoadA)
             SmallDeckButton("B", AuraColors.DeckBCoral, onLoadB)
+            SmallDeckButton("C", AuraColors.SyncEmerald, onLoadC)
             SmallDeckButton(
                 label = if (isQueueTab) "✕" else "+Q",
                 color = if (isQueueTab) AuraColors.PeakRed else AuraColors.AiViolet,

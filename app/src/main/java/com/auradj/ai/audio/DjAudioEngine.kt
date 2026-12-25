@@ -8,16 +8,22 @@ import com.auradj.ai.model.BeatFxType
 import com.auradj.ai.model.DeckId
 import com.auradj.ai.model.DeckUiState
 import com.auradj.ai.model.PcmAudioTrack
+import com.auradj.ai.model.SectionType
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Single real-time audio deck with fractional resampling, beat-grid tracking,
- * auto-looping, vinyl brake, jog nudge/scratch, 3-band EQ, Color FX filter, and Beat FX.
+ * Real-time stereo DJ deck with:
+ * - Fractional resampling & reverse Vinyl Backspin ("rewind")
+ * - Real-time 3-Stem Isolation (Vocal / Melody / Beat)
+ * - 3-Band Isolator EQ + Resonant Color FX Filter
+ * - Pro Club Beat FX Rack (Echo Slam, Gate, Riser, Flanger, Reverb, Rolls)
+ * - Quantized Auto-Loop & Beat-Phase Grid
  */
 class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
     @Volatile var loadedTrack: PcmAudioTrack? = null
@@ -27,12 +33,15 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
     @Volatile var positionFrames: Double = 0.0
     @Volatile var playbackRate: Float = 1.0f
 
-    // Jog wheel & Vinyl Brake dynamics
+    // Jog wheel, Vinyl Brake, and Reverse Vinyl Backspin dynamics
     @Volatile var jogNudgeRate: Float = 0f
     @Volatile var isVinylBraking: Boolean = false
     @Volatile private var vinylBrakeSpeed: Float = 1.0f
+    @Volatile var isBackspinning: Boolean = false
+    @Volatile private var backspinFramesLeft: Int = 0
+    @Volatile private var backspinTotalFrames: Int = 1
 
-    // Mixer parameters
+    // 3-Band EQ & Color Filter
     @Volatile var eqLow: Float = 0.5f
     @Volatile var eqMid: Float = 0.5f
     @Volatile var eqHigh: Float = 0.5f
@@ -43,24 +52,28 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
     @Volatile var channelVolume: Float = 1.0f
     @Volatile var syncEnabled: Boolean = false
 
+    // Real-time 3-Stem Levels (0.0 = muted, 1.0 = full)
+    @Volatile var stemVocal: Float = 1.0f
+    @Volatile var stemMelody: Float = 1.0f
+    @Volatile var stemBeat: Float = 1.0f
+
     // Beat FX
     @Volatile var activeFx: BeatFxType = BeatFxType.NONE
     @Volatile var fxWet: Float = 0.55f
 
-    // Loop state
+    // Quantized Loop State
     @Volatile var loopActive: Boolean = false
     @Volatile var loopBeats: Int = 4
     @Volatile var loopStartFrame: Double = 0.0
     @Volatile var loopEndFrame: Double = 0.0
 
-    // Telemetry updated on audio thread
+    // Telemetry
     @Volatile var vuLeft: Float = 0f
     @Volatile var vuRight: Float = 0f
     @Volatile var platterAngleDeg: Float = 0f
-
-    // Callback when track reaches end
     @Volatile var onTrackEnded: ((DeckId) -> Unit)? = null
 
+    private val stemSeparator = RealTimeStemSeparator(sampleRate.toFloat())
     private val toneProcessor = DeckToneProcessor(sampleRate.toFloat())
     private val fxRack = DeckBeatFxRack(sampleRate)
 
@@ -68,8 +81,10 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
         isPlaying = false
         loopActive = false
         isVinylBraking = false
+        isBackspinning = false
         vinylBrakeSpeed = 1.0f
         activeFx = BeatFxType.NONE
+        stemSeparator.reset()
         toneProcessor.reset()
         fxRack.reset()
         loadedTrack = track
@@ -82,13 +97,19 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
         positionFrames = ((ms.coerceAtLeast(0L) / 1000.0) * sampleRate).coerceIn(0.0, maxFrame)
     }
 
-    fun getPositionMs(): Long {
-        return ((positionFrames / sampleRate) * 1000.0).toLong()
-    }
+    fun getPositionMs(): Long = ((positionFrames / sampleRate) * 1000.0).toLong()
 
     fun getEffectiveBpm(): Float {
         val baseBpm = loadedTrack?.info?.bpm ?: 124f
-        return baseBpm * playbackRate.coerceIn(0.5f, 2.0f)
+        return baseBpm * playbackRate.coerceIn(0.55f, 1.85f)
+    }
+
+    fun getCurrentSection(): SectionType {
+        val info = loadedTrack?.info ?: return SectionType.INTRO
+        val pos = getPositionMs()
+        return info.sections.firstOrNull { pos >= it.startMs && pos < it.endMs }?.type
+            ?: info.sections.lastOrNull()?.type
+            ?: SectionType.GROOVE
     }
 
     fun getBeatPhaseAndBar(): Pair<Float, Int> {
@@ -98,22 +119,36 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
         val posMs = getPositionMs().toDouble()
         val relMs = posMs - track.firstBeatMs
         val totalBeats = relMs / msPerBeat
-        val beatIdx = kotlin.math.floor(totalBeats).toInt()
-        val phase = (totalBeats - kotlin.math.floor(totalBeats)).toFloat().coerceIn(0f, 1f)
+        val beatIdx = floor(totalBeats).toInt()
+        val phase = (totalBeats - floor(totalBeats)).toFloat().coerceIn(0f, 1f)
         val barBeat = ((beatIdx % 4) + 4) % 4
         return phase to barBeat
     }
 
+    fun engageQuantizedLoopAt(startMs: Long, beats: Int) {
+        val track = loadedTrack ?: return
+        val framesPerBeat = (60.0 / track.info.bpm.coerceIn(60f, 200f)) * sampleRate
+        val startF = ((startMs.coerceAtLeast(0L) / 1000.0) * sampleRate).coerceIn(0.0, (track.totalFrames - 4096).coerceAtLeast(0).toDouble())
+        val endF = (startF + framesPerBeat * beats).coerceAtMost((track.totalFrames - 2).toDouble())
+        if (endF > startF + 2048) {
+            loopBeats = beats
+            loopStartFrame = startF
+            loopEndFrame = endF
+            positionFrames = startF
+            loopActive = true
+        }
+    }
+
     fun toggleLoop(beats: Int) {
-        val track = loadedTrack?.info ?: return
+        val track = loadedTrack ?: return
         if (loopActive && loopBeats == beats) {
             loopActive = false
             return
         }
         loopBeats = beats
-        val framesPerBeat = (60.0 / track.bpm.coerceIn(60f, 200f)) * sampleRate
+        val framesPerBeat = (60.0 / track.info.bpm.coerceIn(60f, 200f)) * sampleRate
         val start = positionFrames
-        val end = (start + framesPerBeat * beats).coerceAtMost((loadedTrack!!.totalFrames - 2).toDouble())
+        val end = (start + framesPerBeat * beats).coerceAtMost((track.totalFrames - 2).toDouble())
         if (end > start + 2048) {
             loopStartFrame = start
             loopEndFrame = end
@@ -124,12 +159,26 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
     fun triggerVinylBrake(enable: Boolean) {
         isVinylBraking = enable
         if (enable) {
+            isBackspinning = false
             activeFx = BeatFxType.VINYL_BRAKE
             vinylBrakeSpeed = 1.0f
         } else {
             if (activeFx == BeatFxType.VINYL_BRAKE) activeFx = BeatFxType.NONE
             vinylBrakeSpeed = 1.0f
         }
+    }
+
+    /**
+     * Triggers an authentic reverse DJ Vinyl Backspin ("rewind spinback") over [durationMs].
+     */
+    fun triggerBackspin(durationMs: Int = 620) {
+        if (!isPlaying) return
+        isVinylBraking = false
+        isBackspinning = true
+        activeFx = BeatFxType.BACKSPIN
+        val total = ((durationMs / 1000.0) * sampleRate).toInt().coerceIn(8000, sampleRate * 2)
+        backspinTotalFrames = total
+        backspinFramesLeft = total
     }
 
     fun resetMixerNeutral() {
@@ -139,10 +188,14 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
         killLow = false
         killMid = false
         killHigh = false
+        stemVocal = 1.0f
+        stemMelody = 1.0f
+        stemBeat = 1.0f
         filterValue = 0.0f
         channelVolume = 1.0f
         activeFx = BeatFxType.NONE
         isVinylBraking = false
+        isBackspinning = false
         vinylBrakeSpeed = 1.0f
     }
 
@@ -169,26 +222,62 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
             val baseRate = playbackRate.coerceIn(0.55f, 1.75f)
             val nudge = jogNudgeRate.coerceIn(-0.4f, 0.4f)
             var currentPos = positionFrames
+            var lastSpeed = baseRate
 
             for (i in 0 until frames) {
-                if (isVinylBraking) {
-                    vinylBrakeSpeed = max(0f, vinylBrakeSpeed - (1.0f / (sampleRate * 0.9f)))
-                    if (vinylBrakeSpeed <= 0.001f) {
+                var step: Double
+                if (isBackspinning) {
+                    if (backspinFramesLeft <= 0) {
+                        isBackspinning = false
                         isPlaying = false
-                        isVinylBraking = false
-                        vinylBrakeSpeed = 1.0f
-                        if (activeFx == BeatFxType.VINYL_BRAKE) activeFx = BeatFxType.NONE
+                        if (activeFx == BeatFxType.BACKSPIN) activeFx = BeatFxType.NONE
                         for (j in i until frames) {
                             outL[j] = 0f
                             outR[j] = 0f
                         }
                         break
                     }
-                } else if (vinylBrakeSpeed < 1.0f) {
-                    vinylBrakeSpeed = min(1.0f, vinylBrakeSpeed + 0.002f)
+                    val p = 1f - (backspinFramesLeft.toFloat() / backspinTotalFrames.toFloat())
+                    // Authentic DJ spinback curve: rockets backward to -3.6x then coasts down to stop!
+                    val spinSpeed = if (p < 0.22f) {
+                        -(0.8f + (p / 0.22f) * 2.8f)
+                    } else {
+                        val decel = (p - 0.22f) / 0.78f
+                        -(3.6f * (1f - decel) * (1f - decel) + 0.15f)
+                    }
+                    backspinFramesLeft--
+                    step = spinSpeed.toDouble()
+                    lastSpeed = spinSpeed
+                } else {
+                    if (isVinylBraking) {
+                        vinylBrakeSpeed = max(0f, vinylBrakeSpeed - (1.0f / (sampleRate * 0.85f)))
+                        if (vinylBrakeSpeed <= 0.001f) {
+                            isPlaying = false
+                            isVinylBraking = false
+                            vinylBrakeSpeed = 1.0f
+                            if (activeFx == BeatFxType.VINYL_BRAKE) activeFx = BeatFxType.NONE
+                            for (j in i until frames) {
+                                outL[j] = 0f
+                                outR[j] = 0f
+                            }
+                            break
+                        }
+                    } else if (vinylBrakeSpeed < 1.0f) {
+                        vinylBrakeSpeed = min(1.0f, vinylBrakeSpeed + 0.002f)
+                    }
+                    val eff = (baseRate + nudge) * vinylBrakeSpeed
+                    step = eff.toDouble().coerceAtLeast(0.0)
+                    lastSpeed = eff
                 }
 
-                val step = ((baseRate + nudge) * vinylBrakeSpeed).toDouble().coerceAtLeast(0.0)
+                if (currentPos < 0.0) {
+                    currentPos = 0.0
+                    if (isBackspinning) {
+                        outL[i] = 0f
+                        outR[i] = 0f
+                        continue
+                    }
+                }
                 val idx0 = currentPos.toInt()
                 if (idx0 >= maxFrame) {
                     isPlaying = false
@@ -210,18 +299,27 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
                 val l1 = pcm[base1] / 32768f
                 val r1 = pcm[base1 + 1] / 32768f
 
-                outL[i] = l0 + (l1 - l0) * frac
-                outR[i] = r0 + (r1 - r0) * frac
+                var sL = l0 + (l1 - l0) * frac
+                var sR = r0 + (r1 - r0) * frac
+
+                // Fade backspin tail gently at very end to prevent click
+                if (isBackspinning && backspinFramesLeft < 2400) {
+                    val fade = backspinFramesLeft / 2400f
+                    sL *= fade
+                    sR *= fade
+                }
+
+                outL[i] = sL
+                outR[i] = sR
 
                 currentPos += step
-                if (loopActive && currentPos >= loopEndFrame && loopEndFrame > loopStartFrame) {
+                if (!isBackspinning && loopActive && currentPos >= loopEndFrame && loopEndFrame > loopStartFrame) {
                     currentPos = loopStartFrame + (currentPos - loopEndFrame)
                 }
             }
-            positionFrames = currentPos
-            // Vinyl platter rotation (~33.3 RPM = 200 deg/sec)
+            positionFrames = currentPos.coerceIn(0.0, maxFrame.toDouble())
             val blockSec = frames.toFloat() / sampleRate.toFloat()
-            platterAngleDeg = (platterAngleDeg + blockSec * 200f * (baseRate + nudge) * vinylBrakeSpeed) % 360f
+            platterAngleDeg = ((platterAngleDeg + blockSec * 200f * lastSpeed) % 360f + 360f) % 360f
         } else {
             for (i in 0 until frames) {
                 outL[i] = 0f
@@ -229,14 +327,17 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
             }
         }
 
-        // Apply 3-band EQ & Color FX resonant filter
+        // 1. Real-time 3-Stem Separator (Vocal / Melody / Beat)
+        stemSeparator.processBlock(outL, outR, frames, stemVocal, stemMelody, stemBeat)
+
+        // 2. 3-Band Isolator EQ & Color FX Filter
         toneProcessor.updateParameters(eqLow, eqMid, eqHigh, killLow, killMid, killHigh, filterValue)
         toneProcessor.processBlock(outL, outR, frames)
 
-        // Apply Beat-Synced FX Rack (runs even on pause so Echo/Reverb tails ring out!)
+        // 3. Pro Beat FX Rack (Echo Slam, Reverb, Flanger, Gate, Riser, Rolls)
         fxRack.processBlock(outL, outR, frames, activeFx, fxWet, getEffectiveBpm())
 
-        // Apply channel fader volume & compute VU meter
+        // 4. Channel fader volume + VU telemetry
         val vol = channelVolume.coerceIn(0f, 1.2f)
         for (i in 0 until frames) {
             val l = outL[i] * vol
@@ -249,7 +350,6 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
             if (ar > peakR) peakR = ar
         }
 
-        // Smooth VU meter ballistics (fast attack, smooth release)
         vuLeft = if (peakL > vuLeft) peakL else vuLeft * 0.86f + peakL * 0.14f
         vuRight = if (peakR > vuRight) peakR else vuRight * 0.86f + peakR * 0.14f
     }
@@ -266,12 +366,16 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
             durationMs = t?.durationMs ?: 0L,
             playbackRate = playbackRate,
             effectiveBpm = getEffectiveBpm(),
+            currentSection = getCurrentSection(),
             eqLow = eqLow,
             eqMid = eqMid,
             eqHigh = eqHigh,
             killLow = killLow,
             killMid = killMid,
             killHigh = killHigh,
+            stemVocal = stemVocal,
+            stemMelody = stemMelody,
+            stemBeat = stemBeat,
             filterValue = filterValue,
             channelVolume = channelVolume,
             syncEnabled = syncEnabled,
@@ -286,19 +390,23 @@ class DjDeckChannel(val deckId: DeckId, private val sampleRate: Int = 44100) {
             beatPhase = phase,
             barBeat = barBeat,
             platterAngleDeg = platterAngleDeg,
-            isVinylBraking = isVinylBraking
+            isVinylBraking = isVinylBraking,
+            isBackspinning = isBackspinning
         )
     }
 }
 
 /**
- * Dual-Deck real-time stereo PCM mixer powered by Android AudioTrack.
+ * Triple-Deck real-time stereo PCM club mixer (Deck A + Deck B on Crossfader,
+ * plus Deck C as independent Rhythm Bridge / Loop / 3-Deck Mashup Channel!).
  */
 class DjAudioEngine(private val sampleRate: Int = 44100) {
     val deckA = DjDeckChannel(DeckId.A, sampleRate)
     val deckB = DjDeckChannel(DeckId.B, sampleRate)
+    val deckC = DjDeckChannel(DeckId.C, sampleRate)
 
-    @Volatile var crossfader: Float = -1.0f // -1.0 = A, 0.0 = center, +1.0 = B
+    @Volatile var crossfader: Float = -1.0f // -1.0 = A, 0.0 = Center, +1.0 = B
+    @Volatile var deckCMixLevel: Float = 0.0f // 0.0 .. 1.0 independent 3rd deck fader
     @Volatile var masterVolume: Float = 0.92f
     @Volatile var masterVuLeft: Float = 0f
     @Volatile var masterVuRight: Float = 0f
@@ -306,12 +414,17 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
     @Volatile private var running = false
     private var audioThread: Thread? = null
 
-    fun deck(id: DeckId): DjDeckChannel = if (id == DeckId.A) deckA else deckB
-    fun otherDeck(id: DeckId): DjDeckChannel = if (id == DeckId.A) deckB else deckA
+    fun deck(id: DeckId): DjDeckChannel = when (id) {
+        DeckId.A -> deckA
+        DeckId.B -> deckB
+        DeckId.C -> deckC
+    }
+
+    fun oppositeMainDeck(id: DeckId): DjDeckChannel = if (id == DeckId.A) deckB else deckA
 
     /**
-     * Synchronizes target deck's BPM and fractional beat phase to the reference deck.
-     * Returns true if BPM sync was within musical range, false if BPM gap was too large (e.g. >18%).
+     * Synchronizes target deck's BPM and exact beat phase to reference deck.
+     * Supports wide musical range (including double/half-time matching).
      */
     fun syncDeckTo(targetId: DeckId, masterId: DeckId, snapPhase: Boolean = true): Boolean {
         val target = deck(targetId)
@@ -322,7 +435,6 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
         val masterBpm = master.getEffectiveBpm().coerceIn(65f, 190f)
         var targetBaseBpm = targetTrack.bpm.coerceIn(65f, 190f)
 
-        // Smart double/half time matching (e.g. 70 BPM <-> 140 BPM)
         if (masterBpm / targetBaseBpm > 1.65f) targetBaseBpm *= 2f
         else if (targetBaseBpm / masterBpm > 1.65f) targetBaseBpm *= 0.5f
 
@@ -350,6 +462,22 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
             target.positionFrames = newPos
         }
         return true
+    }
+
+    /**
+     * Sets target BPM across all playing decks that have Sync enabled (for smooth Tempo Glides).
+     */
+    fun setSyncedTempoBpm(targetBpm: Float, primaryId: DeckId) {
+        val clamped = targetBpm.coerceIn(72f, 175f)
+        listOf(deckA, deckB, deckC).forEach { d ->
+            val t = d.loadedTrack?.info ?: return@forEach
+            if (d.deckId == primaryId || d.syncEnabled) {
+                var base = t.bpm.coerceIn(65f, 190f)
+                if (clamped / base > 1.65f) base *= 2f
+                else if (base / clamped > 1.65f) base *= 0.5f
+                d.playbackRate = (clamped / base).coerceIn(0.75f, 1.30f)
+            }
+        }
     }
 
     fun start() {
@@ -400,6 +528,8 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
         val aR = FloatArray(blockFrames)
         val bL = FloatArray(blockFrames)
         val bR = FloatArray(blockFrames)
+        val cL = FloatArray(blockFrames)
+        val cR = FloatArray(blockFrames)
         val outShort = ShortArray(blockFrames * 2)
 
         try {
@@ -407,21 +537,30 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
             while (running) {
                 deckA.renderBlock(aL, aR, blockFrames)
                 deckB.renderBlock(bL, bR, blockFrames)
+                val renderC = deckC.isPlaying || deckCMixLevel > 0.01f
+                if (renderC) {
+                    deckC.renderBlock(cL, cR, blockFrames)
+                } else {
+                    deckC.vuLeft *= 0.8f
+                    deckC.vuRight *= 0.8f
+                }
 
-                // Equal-power DJ club crossfader curve (both full at center 0.0)
                 val xf = crossfader.coerceIn(-1f, 1f)
-                val t = (xf + 1f) * 0.5f // 0..1
-                // Club smooth curve: slight boost in center so transitions stay full-energy
+                val t = (xf + 1f) * 0.5f
                 val gainA = cos(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
                 val gainB = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                val gainC = if (renderC) deckCMixLevel.coerceIn(0f, 1.0f) else 0f
                 val master = masterVolume.coerceIn(0f, 1.25f)
 
                 var peakL = 0f
                 var peakR = 0f
 
                 for (i in 0 until blockFrames) {
-                    val mixL = MasterLimiter.process((aL[i] * gainA + bL[i] * gainB) * master)
-                    val mixR = MasterLimiter.process((aR[i] * gainA + bR[i] * gainB) * master)
+                    val sumL = aL[i] * gainA + bL[i] * gainB + (if (renderC) cL[i] * gainC else 0f)
+                    val sumR = aR[i] * gainA + bR[i] * gainB + (if (renderC) cR[i] * gainC else 0f)
+
+                    val mixL = MasterLimiter.process(sumL * master)
+                    val mixR = MasterLimiter.process(sumR * master)
 
                     val al = abs(mixL)
                     val ar = abs(mixR)
@@ -438,7 +577,6 @@ class DjAudioEngine(private val sampleRate: Int = 44100) {
                 audioTrack.write(outShort, 0, outShort.size)
             }
         } catch (_: Throwable) {
-            // AudioTrack released or interrupted cleanly
         } finally {
             try {
                 audioTrack.pause()

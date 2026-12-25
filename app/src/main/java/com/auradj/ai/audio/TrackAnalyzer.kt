@@ -1,17 +1,18 @@
 package com.auradj.ai.audio
 
 import com.auradj.ai.model.HotCue
+import com.auradj.ai.model.SectionType
+import com.auradj.ai.model.SongSection
 import com.auradj.ai.model.TrackInfo
-import com.auradj.ai.model.TrackSource
 import com.auradj.ai.model.WaveformColumn
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class TrackAnalysisResult(
@@ -21,15 +22,20 @@ data class TrackAnalysisResult(
     val firstBeatMs: Long,
     val mixInMs: Long,
     val dropMs: Long,
+    val breakdownMs: Long,
+    val grooveLoopMs: Long,
     val mixOutMs: Long,
     val energy: Float,
+    val vocalScore: Float,
+    val sections: List<SongSection>,
     val waveform: List<WaveformColumn>,
     val hotCues: List<HotCue>
 )
 
 /**
- * DSP audio analyzer: extracts BPM, beat phase grid, 3-band RGB waveform,
- * musical key (Camelot wheel), energy profile, and smart DJ cue points.
+ * Musical Structure & DSP Track Analyzer:
+ * Detects BPM, beat phase, Camelot key, 3-band RGB waveform, vocal presence,
+ * and phrase-aligned song anatomy (Intro, Verse/Vocal, Build-up, Drop, Breakdown/"Calmita", Groove, Outro).
  */
 object TrackAnalyzer {
 
@@ -49,7 +55,7 @@ object TrackAnalyzer {
     ): TrackAnalysisResult {
         val totalFrames = pcmStereo.size / 2
         val durationMs = (totalFrames * 1000L) / sampleRate
-        if (totalFrames < sampleRate) {
+        if (totalFrames < sampleRate * 2) {
             return TrackAnalysisResult(
                 bpm = knownBpm ?: 124f,
                 camelotKey = knownCamelot ?: "8A",
@@ -57,147 +63,212 @@ object TrackAnalyzer {
                 firstBeatMs = 0L,
                 mixInMs = 0L,
                 dropMs = durationMs / 3,
+                breakdownMs = durationMs / 2,
+                grooveLoopMs = 0L,
                 mixOutMs = (durationMs * 3) / 4,
-                energy = 0.6f,
-                waveform = List(160) { WaveformColumn(0.3f, 0.3f, 0.2f, 0.3f) },
+                energy = 0.65f,
+                vocalScore = 0.5f,
+                sections = listOf(SongSection(SectionType.GROOVE, 0L, durationMs, 0.7f, 0.5f, 0.7f)),
+                waveform = List(160) { WaveformColumn(0.3f, 0.3f, 0.2f, 0.3f, 0.3f) },
                 hotCues = emptyList()
             )
         }
 
-        // 1. Build 3-band RGB waveform (280 columns) + energy timeline
+        // 1. Build 3-band RGB waveform + center-vocal presence profile (280 columns)
         val columnsCount = 280
         val framesPerCol = max(1, totalFrames / columnsCount)
-        val waveform = ArrayList<WaveformColumn>(columnsCount)
+        val rawCols = ArrayList<WaveformColumn>(columnsCount)
 
-        // Lightweight 1-pole crossover states
-        val lpAlpha = 0.038f  // ~260 Hz low band
-        val hpAlpha = 0.35f   // ~2800 Hz high band
-        var lpState = 0f
-        var hpLpState = 0f
+        val lpAlpha = 0.038f
+        val hpAlpha = 0.35f
+        var lpL = 0f; var lpR = 0f
+        var hpLpL = 0f; var hpLpR = 0f
         var maxPeakGlobal = 0.01f
         val colRms = FloatArray(columnsCount)
+        val colBass = FloatArray(columnsCount)
+        val colVocal = FloatArray(columnsCount)
 
         for (c in 0 until columnsCount) {
             val startFrame = c * framesPerCol
             val endFrame = min(totalFrames, startFrame + framesPerCol)
-            // Stride by 4 for fast analysis without losing accuracy
             var sumLow = 0f
             var sumMid = 0f
             var sumHigh = 0f
+            var sumCenterMid = 0f
+            var sumSideMid = 0f
             var peak = 0f
             var count = 0
 
             var f = startFrame
             while (f < endFrame) {
                 val idx = f * 2
-                val mono = ((pcmStereo[idx] + pcmStereo[idx + 1]) * 0.5f) / 32768f
-                val absM = abs(mono)
+                val l = pcmStereo[idx] / 32768f
+                val r = pcmStereo[idx + 1] / 32768f
+                val mono = (l + r) * 0.5f
+                val absM = max(abs(l), abs(r))
                 if (absM > peak) peak = absM
 
-                lpState += lpAlpha * (mono - lpState)
-                hpLpState += hpAlpha * (mono - hpLpState)
-                val low = lpState
-                val high = mono - hpLpState
-                val mid = mono - low - high
+                lpL += lpAlpha * (l - lpL)
+                lpR += lpAlpha * (r - lpR)
+                hpLpL += hpAlpha * (l - hpLpL)
+                hpLpR += hpAlpha * (r - hpLpR)
+
+                val low = (lpL + lpR) * 0.5f
+                val highL = l - hpLpL
+                val highR = r - hpLpR
+                val high = (highL + highR) * 0.5f
+                val midL = l - lpL - highL
+                val midR = r - lpR - highR
+                val centerMid = (midL + midR) * 0.5f
+                val sideMid = (midL - midR) * 0.5f
 
                 sumLow += low * low
-                sumMid += mid * mid
+                sumMid += centerMid * centerMid + sideMid * sideMid
                 sumHigh += high * high
+                sumCenterMid += centerMid * centerMid
+                sumSideMid += sideMid * sideMid
                 count++
                 f += 4
             }
+
             val inv = if (count > 0) 1f / count else 1f
             val rLow = sqrt(sumLow * inv)
             val rMid = sqrt(sumMid * inv)
             val rHigh = sqrt(sumHigh * inv)
+            val rCenter = sqrt(sumCenterMid * inv)
+            val rSide = sqrt(sumSideMid * inv)
+            val vocalRatio = (rCenter / (rCenter + rSide + 0.015f) * (rMid / (rLow + rMid + 0.015f))).coerceIn(0f, 1f)
+
             colRms[c] = sqrt((sumLow + sumMid + sumHigh) * inv)
+            colBass[c] = rLow
+            colVocal[c] = vocalRatio
             if (peak > maxPeakGlobal) maxPeakGlobal = peak
-            waveform.add(WaveformColumn(rLow, rMid, rHigh, peak))
+            rawCols.add(WaveformColumn(rLow, rMid, rHigh, peak, vocalRatio))
         }
 
-        // Normalize waveform columns cleanly for crisp visualization
         val normScale = 1f / max(0.15f, maxPeakGlobal)
-        val normalizedWaveform = waveform.map { col ->
+        val normalizedWaveform = rawCols.map { col ->
             val maxBand = max(0.05f, max(col.low, max(col.mid, col.high)))
             WaveformColumn(
                 low = (col.low / maxBand * col.peak * normScale).coerceIn(0.04f, 1f),
                 mid = (col.mid / maxBand * col.peak * normScale).coerceIn(0.04f, 1f),
                 high = (col.high / maxBand * col.peak * normScale).coerceIn(0.04f, 1f),
-                peak = (col.peak * normScale).coerceIn(0.05f, 1f)
+                peak = (col.peak * normScale).coerceIn(0.05f, 1f),
+                vocalPresence = col.vocalPresence
             )
         }
 
-        // 2. Estimate BPM and downbeat phase using onset flux autocorrelation
+        // 2. BPM & First Beat Phase
         val (bpm, firstBeatMs) = if (knownBpm != null && knownBpm > 50f) {
             knownBpm to 0L
         } else {
             estimateBpmAndPhase(pcmStereo, sampleRate)
         }
 
-        // 3. Detect smart mix points (Mix-In, Drop, Mix-Out) aligned to phrase bars
-        val meanEnergy = colRms.average().toFloat().coerceAtLeast(0.01f)
-        val overallEnergy = (meanEnergy * 3.1f).coerceIn(0.15f, 1.0f)
+        // 3. Phrase-Aligned Musical Structure Segmentation (4-bar blocks)
+        val msPerBar = (60000.0 / bpm.coerceIn(70f, 180f)) * 4.0
+        val phraseMs = (msPerBar * 4.0).toLong().coerceAtLeast(4000L) // 4-bar phrases (~7-10s)
+        val numPhrases = max(4, (durationMs / phraseMs).toInt())
 
-        // Mix-In: first column that crosses 28% of average energy (skipping dead silence)
-        var mixInCol = 0
-        for (c in 0 until columnsCount / 3) {
-            if (colRms[c] > meanEnergy * 0.28f) {
-                mixInCol = c
-                break
+        val meanRms = colRms.average().toFloat().coerceAtLeast(0.01f)
+        val maxBass = colBass.maxOrNull()?.coerceAtLeast(0.01f) ?: 0.2f
+        val meanVocal = colVocal.average().toFloat().coerceAtLeast(0.01f)
+
+        data class RawPhrase(
+            val idx: Int,
+            val startMs: Long,
+            val endMs: Long,
+            val energy: Float,
+            val bass: Float,
+            val vocal: Float
+        )
+
+        val rawPhrases = (0 until numPhrases).map { p ->
+            val sMs = (firstBeatMs + p * phraseMs).coerceAtMost(durationMs)
+            val eMs = if (p == numPhrases - 1) durationMs else (firstBeatMs + (p + 1) * phraseMs).coerceAtMost(durationMs)
+            val cStart = ((sMs.toFloat() / durationMs) * columnsCount).toInt().coerceIn(0, columnsCount - 1)
+            val cEnd = ((eMs.toFloat() / durationMs) * columnsCount).toInt().coerceIn(cStart + 1, columnsCount)
+            var eSum = 0f; var bSum = 0f; var vSum = 0f
+            for (c in cStart until cEnd) {
+                eSum += colRms[c]
+                bSum += colBass[c]
+                vSum += colVocal[c]
             }
+            val n = (cEnd - cStart).coerceAtLeast(1)
+            RawPhrase(
+                idx = p,
+                startMs = sMs,
+                endMs = eMs,
+                energy = (eSum / n / (meanRms * 1.45f)).coerceIn(0f, 1f),
+                bass = (bSum / n / maxBass).coerceIn(0f, 1f),
+                vocal = (vSum / n / (meanVocal * 1.4f)).coerceIn(0f, 1f)
+            )
         }
-        val rawMixInMs = (mixInCol.toLong() * durationMs) / columnsCount
 
-        // Drop: highest 6-column energy jump in the first 65% of the track
-        var bestDropCol = (columnsCount * 0.28f).toInt()
-        var bestDropScore = -1f
-        for (c in (columnsCount * 0.12f).toInt() until (columnsCount * 0.65f).toInt()) {
-            val prevAvg = (max(0, c - 6) until c).map { colRms[it] }.average().toFloat()
-            val nextAvg = (c until min(columnsCount, c + 8)).map { colRms[it] }.average().toFloat()
-            val score = nextAvg * 1.4f + (nextAvg - prevAvg) * 1.8f
-            if (score > bestDropScore) {
-                bestDropScore = score
-                bestDropCol = c
+        // Classify each 4-bar phrase musically!
+        val sections = rawPhrases.mapIndexed { i, p ->
+            val next = rawPhrases.getOrNull(i + 1)
+            val prev = rawPhrases.getOrNull(i - 1)
+            val posFrac = i.toFloat() / numPhrases.toFloat()
+
+            val type = when {
+                // Intro at start if lower energy/bass
+                i == 0 && (p.energy < 0.76f || p.bass < 0.65f) -> SectionType.INTRO
+                // Outro near end when energy/bass tapers
+                posFrac >= 0.80f && (p.energy < 0.78f || i == numPhrases - 1) -> SectionType.OUTRO
+                // Mid-song Breakdown ("la calmita"): clear drop in bass/kick energy after an energetic section!
+                posFrac in 0.25f..0.78f && p.bass < 0.56f && (prev == null || prev.bass > p.bass + 0.12f || p.energy < 0.64f) ->
+                    SectionType.BREAKDOWN
+                // Build-up right before a big surge in bass/energy
+                next != null && next.bass > p.bass + 0.16f && next.energy > 0.68f -> SectionType.BUILDUP
+                // Main Drop / Chorus: high bass + high energy
+                p.bass >= 0.66f && p.energy >= 0.68f -> SectionType.DROP
+                // Vocal verse: prominent center vocal energy
+                p.vocal >= 0.64f -> SectionType.VERSE_VOCAL
+                // Clean instrumental groove (awesome for 3-deck bridge loops!)
+                else -> SectionType.GROOVE
             }
-        }
-        val rawDropMs = (bestDropCol.toLong() * durationMs) / columnsCount
-
-        // Mix-Out: ~76% into track or where energy tapers off in last 30%
-        val targetOutMin = (columnsCount * 0.68f).toInt()
-        val targetOutMax = (columnsCount * 0.86f).toInt()
-        var mixOutCol = (columnsCount * 0.76f).toInt()
-        for (c in targetOutMin until targetOutMax) {
-            if (colRms[c] < meanEnergy * 0.82f) {
-                mixOutCol = c
-                break
-            }
-        }
-        val rawMixOutMs = ((mixOutCol.toLong() * durationMs) / columnsCount)
-            .coerceIn(durationMs / 2, (durationMs - 9000L).coerceAtLeast(durationMs / 2))
-
-        val msPerBar = (60000.0 / bpm.coerceIn(70f, 175f)) * 4.0
-        fun snapToBar(ms: Long): Long {
-            val bars = ((ms - firstBeatMs) / msPerBar).roundToInt().coerceAtLeast(0)
-            return (firstBeatMs + (bars * msPerBar).toLong()).coerceIn(0L, (durationMs - 1000L).coerceAtLeast(0L))
+            SongSection(
+                type = type,
+                startMs = p.startMs,
+                endMs = p.endMs,
+                energy = p.energy,
+                vocalDensity = p.vocal,
+                bassDensity = p.bass
+            )
         }
 
-        val mixInMs = if (rawMixInMs < 1500L) firstBeatMs else snapToBar(rawMixInMs)
-        val dropMs = snapToBar(rawDropMs)
-        val mixOutMs = snapToBar(rawMixOutMs)
-        val buildMs = snapToBar((dropMs - (msPerBar * 4).toLong()).coerceAtLeast(mixInMs))
+        // Extract key structural landmarks for the AI DJ Director
+        val mixInMs = sections.firstOrNull { it.energy > 0.22f }?.startMs ?: firstBeatMs
+        val dropMs = sections.firstOrNull { it.type == SectionType.DROP }?.startMs
+            ?: sections.maxByOrNull { it.bassDensity * 0.6f + it.energy * 0.4f }?.startMs
+            ?: (durationMs / 4)
+        val breakdownMs = sections.firstOrNull { it.type == SectionType.BREAKDOWN }?.startMs
+            ?: sections.filter { it.startMs > dropMs && it.startMs < (durationMs * 0.82).toLong() }
+                .minByOrNull { it.bassDensity }?.startMs
+            ?: (durationMs / 2)
+        // Best rhythmic/low-vocal groove section for Deck C 3-deck bridging
+        val grooveLoopMs = sections
+            .filter { it.bassDensity >= 0.50f }
+            .minByOrNull { it.vocalDensity }?.startMs
+            ?: dropMs
+        val mixOutMs = sections.lastOrNull { it.type == SectionType.OUTRO }?.startMs
+            ?: sections.getOrNull((sections.size - 2).coerceAtLeast(0))?.startMs
+            ?: (durationMs * 3) / 4
 
-        // 4. Musical Key & Camelot detection
         val (camelot, keyName) = if (knownCamelot != null && knownKeyName != null) {
             knownCamelot to knownKeyName
         } else {
             estimateCamelotKey(pcmStereo, sampleRate)
         }
 
-        // 5. Smart 4 Hot Cues (Intro, Build, Drop, Outro)
+        val overallEnergy = (meanRms * 3.1f).coerceIn(0.18f, 1.0f)
+        val vocalScore = (meanVocal * 2.2f).coerceIn(0.1f, 1.0f)
+
         val hotCues = listOf(
             HotCue(0, mixInMs, "INTRO", 0xFF00E5FF),
-            HotCue(1, buildMs, "BUILD", 0xFFF59E0B),
-            HotCue(2, dropMs, "DROP", 0xFFFF5E3A),
+            HotCue(1, dropMs, "DROP", 0xFFFF5E3A),
+            HotCue(2, breakdownMs, "CALMA", 0xFF38BDF8),
             HotCue(3, mixOutMs, "OUTRO", 0xFFA855F7)
         )
 
@@ -208,8 +279,12 @@ object TrackAnalyzer {
             firstBeatMs = firstBeatMs,
             mixInMs = mixInMs,
             dropMs = dropMs,
+            breakdownMs = breakdownMs,
+            grooveLoopMs = grooveLoopMs,
             mixOutMs = mixOutMs,
             energy = overallEnergy,
+            vocalScore = vocalScore,
+            sections = sections,
             waveform = normalizedWaveform,
             hotCues = hotCues
         )
@@ -218,8 +293,7 @@ object TrackAnalyzer {
     private fun estimateBpmAndPhase(pcmStereo: ShortArray, sampleRate: Int): Pair<Float, Long> {
         val totalFrames = pcmStereo.size / 2
         val hop = 512
-        // Analyze up to 45 seconds from the core middle of the track
-        val maxAnalyzeFrames = min(totalFrames, sampleRate * 45)
+        val maxAnalyzeFrames = min(totalFrames, sampleRate * 48)
         val startOffset = ((totalFrames - maxAnalyzeFrames) / 3).coerceAtLeast(0)
         val envLen = maxAnalyzeFrames / hop
         if (envLen < 120) return 124.0f to 0L
@@ -235,7 +309,7 @@ object TrackAnalyzer {
             while (i < hop) {
                 val idx = (base + i) * 2
                 val mono = ((pcmStereo[idx] + pcmStereo[idx + 1]) * 0.5f) / 32768f
-                lp += 0.045f * (mono - lp) // Isolate kick/bass transients
+                lp += 0.045f * (mono - lp)
                 sum += lp * lp
                 i += 2
             }
@@ -243,9 +317,9 @@ object TrackAnalyzer {
             onset[b] = if (b > 0) max(0f, bassEnv[b] - bassEnv[b - 1]) else 0f
         }
 
-        val envRate = sampleRate.toFloat() / hop.toFloat() // ~86.13 Hz
-        val minLag = ((60f / 166f) * envRate).toInt().coerceAtLeast(15)
-        val maxLag = ((60f / 76f) * envRate).toInt().coerceAtMost(envLen / 3)
+        val envRate = sampleRate.toFloat() / hop.toFloat()
+        val minLag = ((60f / 168f) * envRate).toInt().coerceAtLeast(15)
+        val maxLag = ((60f / 74f) * envRate).toInt().coerceAtMost(envLen / 3)
 
         var bestLag = ((60f / 124f) * envRate).toInt()
         var bestScore = -1f
@@ -258,8 +332,7 @@ object TrackAnalyzer {
                 corr += onset[i] * (onset[i + lag] + 0.5f * onset[i + lag * 2])
             }
             val bpmCand = (60f * envRate) / lag
-            // Subtle club-tempo prior centered around 122 BPM so half/double errors are rare
-            val prior = 1.0f + 0.18f * kotlin.math.exp(-((bpmCand - 122f) / 34f).pow(2))
+            val prior = 1.0f + 0.16f * exp(-((bpmCand - 120f) / 36f).pow(2))
             val score = (corr / limit) * prior
             if (score > bestScore) {
                 bestScore = score
@@ -269,11 +342,9 @@ object TrackAnalyzer {
 
         var bpm = (60f * envRate) / bestLag
         if (bpm < 82f) bpm *= 2f
-        if (bpm > 165f) bpm *= 0.5f
-        // Round to clean 0.1 BPM precision
+        if (bpm > 166f) bpm *= 0.5f
         bpm = (bpm * 10f).roundToInt() / 10f
 
-        // Estimate first beat phase offset by finding max onset alignment modulo beat lag
         val beatSamples = ((60f / bpm) * envRate).roundToInt().coerceAtLeast(10)
         val phaseAccum = FloatArray(beatSamples)
         for (i in 0 until envLen) {
@@ -297,7 +368,6 @@ object TrackAnalyzer {
         val numWindows = 14
         val chroma = FloatArray(12)
 
-        // Sample 14 windows across the track body and run Goertzel DFT on octaves 3 & 4
         for (w in 0 until numWindows) {
             val start = ((totalFrames * (w + 1)) / (numWindows + 2)).coerceAtMost((totalFrames - windowLen).coerceAtLeast(0))
             for (pc in 0 until 12) {
@@ -352,10 +422,6 @@ object TrackAnalyzer {
         return bestCamelot to bestName
     }
 
-    /**
-     * Evaluates DJ harmonic + tempo compatibility (0..100%) between two tracks
-     * using the Camelot Wheel + BPM proximity.
-     */
     fun computeMixCompatibility(current: TrackInfo, candidate: TrackInfo): Pair<Int, String> {
         val harmonic = camelotCompatibility(current.camelotKey, candidate.camelotKey)
         val bpmRatio = max(current.bpm, candidate.bpm) / min(current.bpm, candidate.bpm).coerceAtLeast(1f)
@@ -365,8 +431,8 @@ object TrackAnalyzer {
             bpmDelta <= 3f -> 100
             bpmDelta <= 6f -> 90
             bpmDelta <= 10f -> 76
-            bpmRatio in 1.92f..2.08f -> 82 // Double-time match
-            else -> (55 - (bpmDelta - 10f) * 1.4f).roundToInt().coerceIn(20, 60)
+            bpmRatio in 1.92f..2.08f -> 82
+            else -> (55 - (bpmDelta - 10f) * 1.4f).roundToInt().coerceIn(22, 60)
         }
 
         val total = (harmonic.first * 0.45f + bpmScore * 0.55f).roundToInt().coerceIn(25, 99)
@@ -388,7 +454,7 @@ object TrackAnalyzer {
             dist == 1 && m1 == m2 -> 92 to "Mezcla armónica"
             dist == 2 && m1 == m2 -> 80 to "Subida de energía"
             dist == 1 && m1 != m2 -> 75 to "Puente armónico"
-            else -> 58 to "Contraste tonal"
+            else -> 58 to "Contraste creativo"
         }
     }
 }

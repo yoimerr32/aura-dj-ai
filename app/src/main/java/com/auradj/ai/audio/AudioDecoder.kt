@@ -8,6 +8,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.auradj.ai.model.PcmAudioTrack
+import com.auradj.ai.model.SectionType
+import com.auradj.ai.model.SongSection
 import com.auradj.ai.model.TrackInfo
 import com.auradj.ai.model.TrackSource
 import com.auradj.ai.model.WaveformColumn
@@ -20,17 +22,14 @@ import kotlin.math.min
 
 /**
  * Decodes local Android audio files (MP3, WAV, M4A, AAC, FLAC, OGG) into stereo 44.1kHz PCM
- * using Android's native MediaExtractor + MediaCodec pipeline.
+ * and runs full TrackAnalyzer musical structure + vocal + BPM/Camelot analysis.
  */
 object AudioDecoder {
 
     private const val TARGET_SAMPLE_RATE = 44100
-    // Cap decoded PCM at 7 minutes (~74MB stereo ShortArray) to protect mobile RAM
-    private const val MAX_DECODE_FRAMES = TARGET_SAMPLE_RATE * 60 * 7
+    // Cap decoded PCM at 6 minutes (~63MB stereo ShortArray) so 3 simultaneous decks stay memory-safe
+    private const val MAX_DECODE_FRAMES = TARGET_SAMPLE_RATE * 60 * 6
 
-    /**
-     * Quickly reads track title/artist/duration without full PCM decoding so library imports stay instant.
-     */
     suspend fun readTrackMetadata(context: Context, uri: Uri): TrackInfo = withContext(Dispatchers.IO) {
         var title = queryDisplayName(context, uri)?.substringBeforeLast('.') ?: "Track Local"
         var artist = "Biblioteca Local"
@@ -61,12 +60,21 @@ object AudioDecoder {
             durationMs = durationMs,
             firstBeatMs = 0L,
             mixInMs = 0L,
-            dropMs = durationMs / 3,
+            dropMs = durationMs / 4,
+            breakdownMs = durationMs / 2,
+            grooveLoopMs = durationMs / 3,
             mixOutMs = (durationMs * 3) / 4,
             energy = 0.7f,
+            vocalScore = 0.6f,
+            sections = listOf(
+                SongSection(SectionType.INTRO, 0L, durationMs / 5, 0.45f, 0.2f, 0.5f),
+                SongSection(SectionType.DROP, durationMs / 5, durationMs / 2, 0.85f, 0.6f, 0.9f),
+                SongSection(SectionType.BREAKDOWN, durationMs / 2, (durationMs * 2) / 3, 0.45f, 0.7f, 0.35f),
+                SongSection(SectionType.OUTRO, (durationMs * 2) / 3, durationMs, 0.6f, 0.3f, 0.6f)
+            ),
             waveform = List(120) { idx ->
                 val v = 0.25f + 0.45f * kotlin.math.abs(kotlin.math.sin(idx * 0.23f))
-                WaveformColumn(v, v * 0.8f, v * 0.6f, v)
+                WaveformColumn(v, v * 0.8f, v * 0.6f, v, 0.4f)
             },
             hotCues = emptyList(),
             source = TrackSource.LocalUri(uri.toString()),
@@ -74,9 +82,6 @@ object AudioDecoder {
         )
     }
 
-    /**
-     * Decodes a local URI to 44.1kHz stereo 16-bit PCM and runs full TrackAnalyzer DSP inspection.
-     */
     suspend fun decodeAndAnalyze(context: Context, baseInfo: TrackInfo): PcmAudioTrack = withContext(Dispatchers.IO) {
         val uriStr = (baseInfo.source as? TrackSource.LocalUri)?.uriString
             ?: error("Expected LocalUri track source")
@@ -184,8 +189,12 @@ object AudioDecoder {
             firstBeatMs = analysis.firstBeatMs,
             mixInMs = analysis.mixInMs,
             dropMs = analysis.dropMs,
+            breakdownMs = analysis.breakdownMs,
+            grooveLoopMs = analysis.grooveLoopMs,
             mixOutMs = analysis.mixOutMs,
             energy = analysis.energy,
+            vocalScore = analysis.vocalScore,
+            sections = analysis.sections,
             waveform = analysis.waveform,
             hotCues = analysis.hotCues
         )

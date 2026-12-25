@@ -4,9 +4,6 @@ import com.auradj.ai.model.BeatFxType
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -82,7 +79,7 @@ class StereoBiquad {
         a2 = ((1.0 - alpha / a) / a0).toFloat()
     }
 
-    fun setLowPass(sampleRate: Float, freq: Float, q: Float = 1.4f) {
+    fun setLowPass(sampleRate: Float, freq: Float, q: Float = 1.1f) {
         val clamped = freq.coerceIn(40f, sampleRate * 0.45f)
         val w0 = 2.0 * PI * clamped / sampleRate
         val cosW0 = cos(w0)
@@ -96,7 +93,7 @@ class StereoBiquad {
         a2 = ((1.0 - alpha) / a0).toFloat()
     }
 
-    fun setHighPass(sampleRate: Float, freq: Float, q: Float = 1.4f) {
+    fun setHighPass(sampleRate: Float, freq: Float, q: Float = 1.1f) {
         val clamped = freq.coerceIn(25f, sampleRate * 0.45f)
         val w0 = 2.0 * PI * clamped / sampleRate
         val cosW0 = cos(w0)
@@ -106,6 +103,20 @@ class StereoBiquad {
         b0 = (((1.0 + cosW0) * 0.5) / a0).toFloat()
         b1 = (-(1.0 + cosW0) / a0).toFloat()
         b2 = (((1.0 + cosW0) * 0.5) / a0).toFloat()
+        a1 = ((-2.0 * cosW0) / a0).toFloat()
+        a2 = ((1.0 - alpha) / a0).toFloat()
+    }
+
+    fun setBandPass(sampleRate: Float, freq: Float, q: Float = 1.2f) {
+        val clamped = freq.coerceIn(60f, sampleRate * 0.44f)
+        val w0 = 2.0 * PI * clamped / sampleRate
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+
+        val a0 = 1.0 + alpha
+        b0 = (alpha / a0).toFloat()
+        b1 = 0f
+        b2 = (-alpha / a0).toFloat()
         a1 = ((-2.0 * cosW0) / a0).toFloat()
         a2 = ((1.0 - alpha) / a0).toFloat()
     }
@@ -126,6 +137,93 @@ class StereoBiquad {
         if (abs(z1R) < 1e-18f) z1R = 0f
         if (abs(z2R) < 1e-18f) z2R = 0f
         return y
+    }
+}
+
+/**
+ * Real-time zero-latency 3-Stem Separator per deck (VOCAL / MELODY / BEAT+BASS).
+ * Uses Linkwitz/Butterworth frequency splitting + Stereo Mid/Side Center-Vocal Extraction
+ * so muting VOCAL removes lead center vocals while keeping punchy mono kicks/bass & stereo groove intact!
+ */
+class RealTimeStemSeparator(sampleRate: Float = 44100f) {
+    private val lowSplit = StereoBiquad().apply { setLowPass(sampleRate, 235f, 0.78f) }
+    private val highSplit = StereoBiquad().apply { setHighPass(sampleRate, 4400f, 0.78f) }
+    private val vocalFormant = StereoBiquad().apply { setBandPass(sampleRate, 1350f, 0.62f) }
+
+    // Smoothed gains so instant AI vocal swaps never click
+    private var curVocal = 1f
+    private var curMelody = 1f
+    private var curBeat = 1f
+
+    fun reset() {
+        lowSplit.reset()
+        highSplit.reset()
+        vocalFormant.reset()
+        curVocal = 1f
+        curMelody = 1f
+        curBeat = 1f
+    }
+
+    fun processBlock(
+        left: FloatArray,
+        right: FloatArray,
+        frames: Int,
+        targetVocal: Float,
+        targetMelody: Float,
+        targetBeat: Float
+    ) {
+        val tv = targetVocal.coerceIn(0f, 1.35f)
+        val tm = targetMelody.coerceIn(0f, 1.35f)
+        val tb = targetBeat.coerceIn(0f, 1.35f)
+
+        // Fast bypass when all stems are neutral
+        if (abs(tv - 1f) < 0.01f && abs(tm - 1f) < 0.01f && abs(tb - 1f) < 0.01f &&
+            abs(curVocal - 1f) < 0.01f && abs(curMelody - 1f) < 0.01f && abs(curBeat - 1f) < 0.01f
+        ) {
+            return
+        }
+
+        for (i in 0 until frames) {
+            curVocal += 0.008f * (tv - curVocal)
+            curMelody += 0.008f * (tm - curMelody)
+            curBeat += 0.008f * (tb - curBeat)
+
+            val xL = left[i]
+            val xR = right[i]
+
+            // 1. Sub/Kick Low Band (<235 Hz) -> BEAT STEM
+            val lowL = lowSplit.processLeft(xL)
+            val lowR = lowSplit.processRight(xR)
+
+            // 2. High Hat / Air Band (>4400 Hz) -> shared between BEAT & MELODY/VOCAL air
+            val hiL = highSplit.processLeft(xL)
+            val hiR = highSplit.processRight(xR)
+
+            // 3. Core Mid Band (235 Hz - 4400 Hz) -> Mid/Side decomposition
+            val midL = xL - lowL - hiL
+            val midR = xR - lowR - hiR
+
+            val centerMid = (midL + midR) * 0.5f
+            val sideMid = (midL - midR) * 0.5f
+
+            // Center formant vocal extraction (300Hz - 3800Hz mono center)
+            val vocalCore = vocalFormant.processLeft(centerMid)
+            val nonVocalCenter = centerMid - vocalCore
+
+            // Recombine stems cleanly:
+            // - Beat stem = full Low kick/sub + 60% of high hats + subtle percussive center transient
+            // - Vocal stem = center vocal formant core (+ slight vocal air presence when soloed)
+            // - Melody/Inst stem = wide Stereo Side mids + non-vocal center mids + 40% high sparkle
+            val beatHiGain = (curBeat * 0.62f + curMelody * 0.28f + curVocal * 0.10f)
+            val outMidCenter = vocalCore * curVocal + nonVocalCenter * (curMelody * 0.65f + curBeat * 0.35f)
+            val outMidSide = sideMid * curMelody
+
+            // Subtle loudness compensation when vocal is soloed (acapella mode) so it cuts cleanly over another beat!
+            val vocalBoost = if (curBeat < 0.25f && curVocal > 0.7f) 1.32f else 1.0f
+
+            left[i] = lowL * curBeat + (outMidCenter + outMidSide) * vocalBoost + hiL * beatHiGain
+            right[i] = lowR * curBeat + (outMidCenter - outMidSide) * vocalBoost + hiR * beatHiGain
+        }
     }
 }
 
@@ -167,18 +265,15 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
 
         if (abs(effLow - lastLow) > 0.005f) {
             lastLow = effLow
-            val db = knobToDb(effLow)
-            lowShelf.setLowShelf(sampleRate, 240f, db, 0.9f)
+            lowShelf.setLowShelf(sampleRate, 240f, knobToDb(effLow), 0.9f)
         }
         if (abs(effMid - lastMid) > 0.005f) {
             lastMid = effMid
-            val db = knobToDb(effMid)
-            midPeak.setPeaking(sampleRate, 1150f, db, 0.85f)
+            midPeak.setPeaking(sampleRate, 1150f, knobToDb(effMid), 0.85f)
         }
         if (abs(effHigh - lastHigh) > 0.005f) {
             lastHigh = effHigh
-            val db = knobToDb(effHigh)
-            highShelf.setHighShelf(sampleRate, 4200f, db, 0.9f)
+            highShelf.setHighShelf(sampleRate, 4200f, knobToDb(effHigh), 0.9f)
         }
 
         val clampedFilter = filterValue.coerceIn(-1f, 1f)
@@ -191,19 +286,15 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
                 }
                 clampedFilter < 0f -> {
                     filterActive = true
-                    // Logarithmic sweep from 16kHz down to 130Hz
                     val amount = (-clampedFilter).coerceIn(0f, 1f)
-                    val freq = (16000.0 * (130.0 / 16000.0).pow(amount.toDouble())).toFloat()
-                    val q = 0.85f + amount * 1.9f
-                    colorFilter.setLowPass(sampleRate, freq, q)
+                    val freq = (16000.0 * (120.0 / 16000.0).pow(amount.toDouble())).toFloat()
+                    colorFilter.setLowPass(sampleRate, freq, 0.85f + amount * 2.1f)
                 }
                 else -> {
                     filterActive = true
-                    // Logarithmic sweep from 35Hz up to 7200Hz
                     val amount = clampedFilter.coerceIn(0f, 1f)
-                    val freq = (35.0 * (7200.0 / 35.0).pow(amount.toDouble())).toFloat()
-                    val q = 0.85f + amount * 1.9f
-                    colorFilter.setHighPass(sampleRate, freq, q)
+                    val freq = (35.0 * (7600.0 / 35.0).pow(amount.toDouble())).toFloat()
+                    colorFilter.setHighPass(sampleRate, freq, 0.85f + amount * 2.1f)
                 }
             }
         }
@@ -211,11 +302,9 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
 
     private fun knobToDb(knob: Float): Float {
         return if (knob <= 0.5f) {
-            // 0.0 -> -26 dB (deep isolator cut), 0.5 -> 0 dB
             val t = knob / 0.5f
-            -26f * (1f - t * t)
+            -28f * (1f - t * t)
         } else {
-            // 0.5 -> 0 dB, 1.0 -> +6 dB
             ((knob - 0.5f) / 0.5f) * 6f
         }
     }
@@ -239,7 +328,14 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
 }
 
 /**
- * Beat-synced DJ Multi-FX rack per deck: Echo Out, Club Reverb, Jet Flanger, Beat Roll (1/4, 1/8, 1/16).
+ * Pro Club Multi-FX Rack per deck:
+ * - ECHO (3/4 beat warm dub echo)
+ * - ECHO_SLAM ("Golpe en seco": crisp short 1/4-beat frozen echo burst with instant dry cut!)
+ * - REVERB (lush stereo club wash)
+ * - FLANGER (2-bar stereo jet sweep)
+ * - TRANCE_GATE (rhythmic 1/8th beat chopper)
+ * - NOISE_RISER (Pioneer DJM sweeping white-noise tension builder)
+ * - ROLL_1_4 / ROLL_1_8 / ROLL_1_16 (quantized stutter rolls)
  */
 class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     // Echo delay line (up to 2 seconds)
@@ -249,6 +345,9 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private var echoWrite = 0
     private var echoHpStateL = 0f
     private var echoHpStateR = 0f
+
+    // Echo Slam capture state ("golpe en seco con echo corto")
+    private var slamCaptureRemaining = 0
 
     // Reverb (4 parallel comb filters + 2 allpass per channel)
     private val combDelaysL = intArrayOf(1557, 1617, 1491, 1422)
@@ -271,7 +370,16 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private var flangerWrite = 0
     private var flangerPhase = 0.0
 
-    // Beat Roll buffer (max 1 beat at 70 BPM ~= 38000 samples)
+    // Beat Gate
+    private var gateSampleCount = 0L
+    private var gateEnv = 1f
+
+    // Noise Riser
+    private var noiseSeed = 0x5DEECE66DL
+    private val riserFilter = StereoBiquad()
+    private var lastRiserWet = -1f
+
+    // Beat Roll buffer
     private val rollBufL = FloatArray(44100)
     private val rollBufR = FloatArray(44100)
     private var rollCaptured = false
@@ -290,10 +398,17 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
             apL[i].fill(0f); apR[i].fill(0f)
         }
         flangerBufL.fill(0f); flangerBufR.fill(0f)
+        riserFilter.reset()
         rollCaptured = false
         rollCapturePos = 0
         rollReadPos = 0
+        slamCaptureRemaining = 0
         lastFx = BeatFxType.NONE
+    }
+
+    private fun nextNoise(): Float {
+        noiseSeed = noiseSeed * 6364136223846793005L + 1442695040888963407L
+        return (((noiseSeed ushr 33).toInt() / 2147483647f) * 2f - 1f)
     }
 
     fun processBlock(
@@ -304,39 +419,60 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
         wet: Float,
         bpm: Float
     ) {
-        val clampedBpm = bpm.coerceIn(70f, 180f)
+        val clampedBpm = bpm.coerceIn(70f, 185f)
         val framesPerBeat = ((60.0 / clampedBpm) * sampleRate).toInt().coerceIn(8000, 40000)
         val w = wet.coerceIn(0f, 1f)
 
         if (fxType != lastFx) {
-            if (fxType == BeatFxType.ROLL_1_4 || fxType == BeatFxType.ROLL_1_8 || fxType == BeatFxType.ROLL_1_16) {
-                rollCaptured = false
-                rollCapturePos = 0
-                rollReadPos = 0
-                rollLength = when (fxType) {
-                    BeatFxType.ROLL_1_4 -> (framesPerBeat / 4).coerceIn(1024, rollBufL.size - 1)
-                    BeatFxType.ROLL_1_8 -> (framesPerBeat / 8).coerceIn(512, rollBufL.size - 1)
-                    else -> (framesPerBeat / 16).coerceIn(256, rollBufL.size - 1)
+            when (fxType) {
+                BeatFxType.ROLL_1_4, BeatFxType.ROLL_1_8, BeatFxType.ROLL_1_16 -> {
+                    rollCaptured = false
+                    rollCapturePos = 0
+                    rollReadPos = 0
+                    rollLength = when (fxType) {
+                        BeatFxType.ROLL_1_4 -> (framesPerBeat / 4).coerceIn(1024, rollBufL.size - 1)
+                        BeatFxType.ROLL_1_8 -> (framesPerBeat / 8).coerceIn(512, rollBufL.size - 1)
+                        else -> (framesPerBeat / 16).coerceIn(256, rollBufL.size - 1)
+                    }
                 }
+                BeatFxType.ECHO_SLAM -> {
+                    // Capture a tight punchy 1/4-beat transient hit, then cut dry signal so echo bounces cleanly!
+                    slamCaptureRemaining = (framesPerBeat / 3).coerceIn(2048, 12000)
+                }
+                else -> {}
             }
             lastFx = fxType
         }
 
-        // Always decay echo/reverb tails gracefully even when switched off so transitions sound organic
+        if (fxType == BeatFxType.NOISE_RISER && abs(w - lastRiserWet) > 0.01f) {
+            lastRiserWet = w
+            val freq = (320.0 * (6800.0 / 320.0).pow(w.toDouble())).toFloat()
+            riserFilter.setBandPass(sampleRate.toFloat(), freq, 2.2f + w * 2.5f)
+        }
+
         val echoActive = fxType == BeatFxType.ECHO
+        val echoSlamActive = fxType == BeatFxType.ECHO_SLAM
         val reverbActive = fxType == BeatFxType.REVERB
 
-        // 3/4 beat echo (classic Pioneer club dub echo)
-        val echoDelayFrames = ((framesPerBeat * 3) / 4).coerceIn(4096, maxDelay - 1)
-        val echoFeedback = if (echoActive) (0.58f + w * 0.24f) else 0.42f
-        val echoSend = if (echoActive) w else 0f
-        val echoReturn = if (echoActive) (0.75f * w) else 0.45f
+        // Short snappy 1/3 beat repeat for Echo Slam, lush 3/4 beat for Club Echo
+        val echoDelayFrames = if (echoSlamActive) {
+            (framesPerBeat / 2).coerceIn(4096, maxDelay - 1)
+        } else {
+            ((framesPerBeat * 3) / 4).coerceIn(4096, maxDelay - 1)
+        }
+        val echoFeedback = when {
+            echoSlamActive -> 0.72f
+            echoActive -> 0.56f + w * 0.24f
+            else -> 0.44f
+        }
+
+        val gateStepFrames = (framesPerBeat / 4).coerceAtLeast(1024) // 16th/8th chopper rhythm
 
         for (i in 0 until frames) {
             var inL = left[i]
             var inR = right[i]
 
-            // 1. Beat Roll (replaces signal with rhythmic stutter slice)
+            // 1. Beat Roll (quantized stutter slice)
             if (fxType == BeatFxType.ROLL_1_4 || fxType == BeatFxType.ROLL_1_8 || fxType == BeatFxType.ROLL_1_16) {
                 if (!rollCaptured) {
                     rollBufL[rollCapturePos] = inL
@@ -347,7 +483,6 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                         rollReadPos = 0
                     }
                 } else {
-                    // Micro-fade at loop edges to prevent clicks
                     val fadeSamples = 48
                     var env = 1f
                     if (rollReadPos < fadeSamples) env = rollReadPos.toFloat() / fadeSamples
@@ -362,17 +497,29 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 }
             }
 
-            // 2. Jet Flanger
+            // 2. Beat-Synced Trance Gate
+            if (fxType == BeatFxType.TRANCE_GATE) {
+                val posInStep = (gateSampleCount % gateStepFrames).toFloat() / gateStepFrames.toFloat()
+                val targetGate = if (posInStep < 0.52f) 1f else (1f - w * 0.92f)
+                gateEnv += 0.04f * (targetGate - gateEnv)
+                inL *= gateEnv
+                inR *= gateEnv
+                gateSampleCount++
+            } else {
+                gateEnv = 1f
+            }
+
+            // 3. Jet Flanger
             if (fxType == BeatFxType.FLANGER) {
                 flangerBufL[flangerWrite] = inL
                 flangerBufR[flangerWrite] = inR
 
-                val lfoRateHz = (clampedBpm / 60.0) / 8.0 // 2-bar sweep
+                val lfoRateHz = (clampedBpm / 60.0) / 8.0
                 flangerPhase += 2.0 * PI * lfoRateHz / sampleRate
                 if (flangerPhase > 2.0 * PI) flangerPhase -= 2.0 * PI
 
                 val modL = 0.5 + 0.5 * sin(flangerPhase)
-                val modR = 0.5 + 0.5 * sin(flangerPhase + 0.6)
+                val modR = 0.5 + 0.5 * sin(flangerPhase + 0.65)
                 val delayL = (22.0 + modL * 240.0).toInt()
                 val delayR = (22.0 + modR * 240.0).toInt()
 
@@ -381,39 +528,67 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 val flL = flangerBufL[readL]
                 val flR = flangerBufR[readR]
 
-                flangerBufL[flangerWrite] = (inL + flL * 0.45f).coerceIn(-1.5f, 1.5f)
-                flangerBufR[flangerWrite] = (inR + flR * 0.45f).coerceIn(-1.5f, 1.5f)
+                flangerBufL[flangerWrite] = (inL + flL * 0.48f).coerceIn(-1.5f, 1.5f)
+                flangerBufR[flangerWrite] = (inR + flR * 0.48f).coerceIn(-1.5f, 1.5f)
                 flangerWrite = (flangerWrite + 1) and (flangerBufL.size - 1)
 
                 inL = inL * (1f - w * 0.45f) + flL * (w * 0.65f)
                 inR = inR * (1f - w * 0.45f) + flR * (w * 0.65f)
             }
 
-            // 3. Beat-Synced Echo with warm HPF damped feedback
+            // 4. Noise Riser Sweep (adds dramatic festival sweep over track)
+            if (fxType == BeatFxType.NOISE_RISER) {
+                val nL = riserFilter.processLeft(nextNoise())
+                val nR = riserFilter.processRight(nextNoise())
+                val riserGain = (0.12f + w * 0.48f) * w
+                inL += nL * riserGain
+                inR += nR * riserGain
+            }
+
+            // 5. Echo / Echo Slam ("Golpe en seco con echo corto")
             var readIdx = echoWrite - echoDelayFrames
             if (readIdx < 0) readIdx += maxDelay
             val delL = echoBufL[readIdx]
             val delR = echoBufR[readIdx]
 
-            // Simple 1-pole HPF on echo feedback to clear muddy sub-bass buildup
-            echoHpStateL += 0.04f * (delL - echoHpStateL)
-            echoHpStateR += 0.04f * (delR - echoHpStateR)
+            echoHpStateL += 0.045f * (delL - echoHpStateL)
+            echoHpStateR += 0.045f * (delR - echoHpStateR)
             val hpDelL = delL - echoHpStateL
             val hpDelR = delR - echoHpStateR
 
-            // Ping-pong subtle cross-feedback
+            val dryPass: Float
+            val echoSend: Float
+            val echoReturn: Float
+            if (echoSlamActive) {
+                if (slamCaptureRemaining > 0) {
+                    slamCaptureRemaining--
+                    dryPass = 1.0f
+                    echoSend = 0.95f
+                    echoReturn = 0.65f
+                } else {
+                    // DRY CUT ("golpe en seco") -> ONLY the rhythmic echo burst bounces!
+                    dryPass = 0.0f
+                    echoSend = 0.0f
+                    echoReturn = 0.95f
+                }
+            } else {
+                dryPass = 1.0f
+                echoSend = if (echoActive) w else 0f
+                echoReturn = if (echoActive) (0.78f * w) else 0.48f
+            }
+
             echoBufL[echoWrite] = (inL * echoSend + hpDelR * echoFeedback).coerceIn(-1.5f, 1.5f)
             echoBufR[echoWrite] = (inR * echoSend + hpDelL * echoFeedback).coerceIn(-1.5f, 1.5f)
             echoWrite++
             if (echoWrite >= maxDelay) echoWrite = 0
 
-            val outAfterEchoL = inL + delL * echoReturn
-            val outAfterEchoR = inR + delR * echoReturn
+            val outAfterEchoL = inL * dryPass + delL * echoReturn
+            val outAfterEchoR = inR * dryPass + delR * echoReturn
 
-            // 4. Club Reverb (Freeverb-style with natural tail decay)
+            // 6. Club Reverb
             val revSend = if (reverbActive) w else 0f
-            val revMix = if (reverbActive) w * 0.72f else 0.35f
-            val revFb = if (reverbActive) 0.84f else 0.65f
+            val revMix = if (reverbActive) w * 0.72f else 0.32f
+            val revFb = if (reverbActive) 0.85f else 0.64f
 
             var sumL = 0f
             var sumR = 0f
@@ -452,15 +627,12 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 apIdxR[a] = if (idxR + 1 >= apR[a].size) 0 else idxR + 1
             }
 
-            left[i] = outAfterEchoL * (1f - (if (reverbActive) w * 0.25f else 0f)) + apOutL * revMix
-            right[i] = outAfterEchoR * (1f - (if (reverbActive) w * 0.25f else 0f)) + apOutR * revMix
+            left[i] = outAfterEchoL * (1f - (if (reverbActive) w * 0.24f else 0f)) + apOutL * revMix
+            right[i] = outAfterEchoR * (1f - (if (reverbActive) w * 0.24f else 0f)) + apOutR * revMix
         }
     }
 }
 
-/**
- * Smooth soft-knee master limiter to keep dual-deck club mixes punchy and distortion-free.
- */
 object MasterLimiter {
     fun process(sample: Float): Float {
         val absVal = abs(sample)

@@ -16,6 +16,7 @@ import com.auradj.ai.audio.AudioDecoder
 import com.auradj.ai.audio.BackgroundAnalysisManager
 import com.auradj.ai.audio.DemoTrackGenerator
 import com.auradj.ai.audio.DjAudioEngine
+import com.auradj.ai.audio.MediaLibraryFilter
 import com.auradj.ai.audio.PcmMemoryCache
 import com.auradj.ai.audio.SyncMode
 import com.auradj.ai.audio.TrackAnalyzer
@@ -733,15 +734,38 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
     fun scanDeviceMusicLibrary(silentIfEmpty: Boolean = false) {
         viewModelScope.launch {
             val scanned = withContext(Dispatchers.IO) {
-                val list = mutableListOf<TrackInfo>()
+                data class RankedTrack(val track: TrackInfo, val rank: Int, val dateAdded: Long)
+                val rankedList = mutableListOf<RankedTrack>()
                 val ctx = getApplication<Application>()
-                val projection = arrayOf(
-                    MediaStore.Audio.Media._ID,
-                    MediaStore.Audio.Media.TITLE,
-                    MediaStore.Audio.Media.ARTIST,
-                    MediaStore.Audio.Media.DURATION
-                )
-                val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 20000"
+
+                val projection = buildList {
+                    add(MediaStore.Audio.Media._ID)
+                    add(MediaStore.Audio.Media.TITLE)
+                    add(MediaStore.Audio.Media.ARTIST)
+                    add(MediaStore.Audio.Media.ALBUM)
+                    add(MediaStore.Audio.Media.DISPLAY_NAME)
+                    add(MediaStore.Audio.Media.MIME_TYPE)
+                    add(MediaStore.Audio.Media.DURATION)
+                    add(MediaStore.Audio.Media.DATE_ADDED)
+                    add(MediaStore.Audio.Media.IS_RINGTONE)
+                    add(MediaStore.Audio.Media.IS_NOTIFICATION)
+                    add(MediaStore.Audio.Media.IS_ALARM)
+                    add(MediaStore.Audio.Media.IS_PODCAST)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        add(MediaStore.Audio.Media.RELATIVE_PATH)
+                        add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        add(MediaStore.Audio.Media.DATA)
+                    }
+                }.toTypedArray()
+
+                val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
+                    "${MediaStore.Audio.Media.DURATION} >= ${MediaLibraryFilter.MIN_AUTO_SCAN_DURATION_MS} AND " +
+                    "${MediaStore.Audio.Media.IS_RINGTONE} == 0 AND " +
+                    "${MediaStore.Audio.Media.IS_NOTIFICATION} == 0 AND " +
+                    "${MediaStore.Audio.Media.IS_ALARM} == 0"
+
                 try {
                     ctx.contentResolver.query(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -753,43 +777,104 @@ class DjViewModel(application: Application) : AndroidViewModel(application) {
                         val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                         val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                         val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                        val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                        val displayCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
                         val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                        var count = 0
-                        while (cursor.moveToNext() && count < 80) {
+                        val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                        val ringCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
+                        val notifCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
+                        val alarmCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
+                        val podCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_PODCAST)
+                        val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                        } else -1
+                        val bucketCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                        } else -1
+                        @Suppress("DEPRECATION")
+                        val dataCol = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                        } else -1
+
+                        while (cursor.moveToNext() && rankedList.size < MediaLibraryFilter.MAX_AUTO_SCAN_TRACKS * 2) {
                             val id = cursor.getLong(idCol)
-                            val title = cursor.getString(titleCol) ?: "Sin título"
-                            val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Artista Local"
-                            val durationMs = cursor.getLong(durCol).coerceAtLeast(20_000L)
-                            val contentUri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
-                            // Strictly raw file metadata: PENDING analysis, ZERO fictional BPM/key/sections!
-                            list.add(
-                                TrackInfo(
-                                    id = "ms_$id",
-                                    title = title,
-                                    artist = artist,
-                                    genre = "",
+                            val rawTitle = cursor.getString(titleCol)
+                            val rawArtist = cursor.getString(artistCol)
+                            val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol) else null
+                            val displayName = if (displayCol >= 0) cursor.getString(displayCol) else null
+                            val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                            val durationMs = cursor.getLong(durCol)
+                            val dateAdded = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                            val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                            val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) else null
+                            val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+
+                            val isRingtone = ringCol >= 0 && cursor.getInt(ringCol) != 0
+                            val isNotif = notifCol >= 0 && cursor.getInt(notifCol) != 0
+                            val isAlarm = alarmCol >= 0 && cursor.getInt(alarmCol) != 0
+                            val isPodcast = podCol >= 0 && cursor.getInt(podCol) != 0
+
+                            if (!MediaLibraryFilter.isMusicCandidate(
+                                    relativePath = relPath,
+                                    dataPath = dataPath,
+                                    bucketName = bucket,
+                                    displayName = displayName,
+                                    title = rawTitle,
+                                    artist = rawArtist,
+                                    mimeType = mimeType,
                                     durationMs = durationMs,
-                                    source = TrackSource.LocalUri(contentUri.toString()),
-                                    isDemo = false,
-                                    analysisState = AnalysisState.PENDING,
-                                    analysis = null
+                                    isRingtone = isRingtone,
+                                    isNotification = isNotif,
+                                    isAlarm = isAlarm,
+                                    isPodcast = isPodcast
+                                )
+                            ) {
+                                continue
+                            }
+
+                            val title = rawTitle?.takeIf { it.isNotBlank() }
+                                ?: displayName?.substringBeforeLast('.')
+                                ?: "Sin título"
+                            val artist = rawArtist?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Artista Local"
+                            val contentUri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
+                            val rank = MediaLibraryFilter.musicRelevanceRank(relPath, dataPath, rawArtist, rawAlbum)
+
+                            rankedList.add(
+                                RankedTrack(
+                                    track = TrackInfo(
+                                        id = "ms_$id",
+                                        title = title,
+                                        artist = artist,
+                                        genre = "",
+                                        durationMs = durationMs,
+                                        source = TrackSource.LocalUri(contentUri.toString()),
+                                        isDemo = false,
+                                        analysisState = AnalysisState.PENDING,
+                                        analysis = null
+                                    ),
+                                    rank = rank,
+                                    dateAdded = dateAdded
                                 )
                             )
-                            count++
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
                 }
-                list
+
+                rankedList
+                    .sortedWith(compareByDescending<RankedTrack> { it.rank }.thenByDescending { it.dateAdded })
+                    .take(MediaLibraryFilter.MAX_AUTO_SCAN_TRACKS)
+                    .map { it.track }
             }
 
             if (scanned.isNotEmpty()) {
                 onboardUserTracks(scanned)
             } else if (!silentIfEmpty) {
                 _uiState.update {
-                    it.copy(statusBanner = "No se encontraron canciones automáticas — usa 'Importar archivos'")
+                    it.copy(statusBanner = "No se encontraron canciones automáticas — usa 'Importar MP3/WAV'")
                 }
             }
         }

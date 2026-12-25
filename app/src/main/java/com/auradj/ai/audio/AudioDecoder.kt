@@ -7,33 +7,42 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.auradj.ai.model.AnalysisState
+import com.auradj.ai.model.MusicalAnalysis
 import com.auradj.ai.model.PcmAudioTrack
-import com.auradj.ai.model.SectionType
-import com.auradj.ai.model.SongSection
 import com.auradj.ai.model.TrackInfo
 import com.auradj.ai.model.TrackSource
-import com.auradj.ai.model.WaveformColumn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.nio.ByteOrder
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 import kotlin.math.min
 
 /**
- * Decodes local Android audio files (MP3, WAV, M4A, AAC, FLAC, OGG) into stereo 44.1kHz PCM
- * and runs full TrackAnalyzer musical structure + vocal + BPM/Camelot analysis.
+ * Decodes local Android audio files (MP3, WAV, M4A, AAC, FLAC, OGG) into stereo 44.1 kHz PCM.
+ *
+ * Phase 1.1 & 1.10 design notes:
+ * - [readTrackMetadata] returns strictly raw file metadata with [AnalysisState.PENDING] and
+ *   `analysis = null` (never injects fictional BPM, key, vocal score, or cue points).
+ * - Uses chunked ShortArray accumulation with a single reusable scratch ByteArray to eliminate
+ *   per-frame allocations and ByteArrayOutputStream doubling copies.
+ * - KNOWN LIMITATION (deferred to Phase 2 streaming decoder): decoded PCM is capped at 6 minutes
+ *   ([MAX_DECODE_FRAMES] = 15,876,000 stereo frames ≈ 63.5 MB) to remain memory-safe on JVM heap.
  */
 object AudioDecoder {
 
-    private const val TARGET_SAMPLE_RATE = 44100
-    // Cap decoded PCM at 6 minutes (~63MB stereo ShortArray) so 3 simultaneous decks stay memory-safe
-    private const val MAX_DECODE_FRAMES = TARGET_SAMPLE_RATE * 60 * 6
+    const val TARGET_SAMPLE_RATE = 44100
+    const val MAX_DECODE_MINUTES = 6
+    const val MAX_DECODE_FRAMES = TARGET_SAMPLE_RATE * 60 * MAX_DECODE_MINUTES
 
     suspend fun readTrackMetadata(context: Context, uri: Uri): TrackInfo = withContext(Dispatchers.IO) {
         var title = queryDisplayName(context, uri)?.substringBeforeLast('.') ?: "Track Local"
         var artist = "Biblioteca Local"
-        var durationMs = 180_000L
+        var genre = ""
+        var durationMs = 0L
 
         val retriever = MediaMetadataRetriever()
         try {
@@ -42,8 +51,12 @@ object AudioDecoder {
                 ?.takeIf { it.isNotBlank() }?.let { title = it }
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 ?.takeIf { it.isNotBlank() }?.let { artist = it }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                ?.takeIf { it.isNotBlank() }?.let { genre = it }
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.takeIf { it > 0 }?.let { durationMs = it }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
         } finally {
             try { retriever.release() } catch (_: Throwable) {}
@@ -53,42 +66,32 @@ object AudioDecoder {
             id = "local_${UUID.nameUUIDFromBytes(uri.toString().toByteArray())}",
             title = title,
             artist = artist,
-            genre = "Local Audio",
-            bpm = 124.0f,
-            camelotKey = "8A",
-            musicalKey = "Analizar",
+            genre = genre,
             durationMs = durationMs,
-            firstBeatMs = 0L,
-            mixInMs = 0L,
-            dropMs = durationMs / 4,
-            breakdownMs = durationMs / 2,
-            grooveLoopMs = durationMs / 3,
-            mixOutMs = (durationMs * 3) / 4,
-            energy = 0.7f,
-            vocalScore = 0.6f,
-            sections = listOf(
-                SongSection(SectionType.INTRO, 0L, durationMs / 5, 0.45f, 0.2f, 0.5f),
-                SongSection(SectionType.DROP, durationMs / 5, durationMs / 2, 0.85f, 0.6f, 0.9f),
-                SongSection(SectionType.BREAKDOWN, durationMs / 2, (durationMs * 2) / 3, 0.45f, 0.7f, 0.35f),
-                SongSection(SectionType.OUTRO, (durationMs * 2) / 3, durationMs, 0.6f, 0.3f, 0.6f)
-            ),
-            waveform = List(120) { idx ->
-                val v = 0.25f + 0.45f * kotlin.math.abs(kotlin.math.sin(idx * 0.23f))
-                WaveformColumn(v, v * 0.8f, v * 0.6f, v, 0.4f)
-            },
-            hotCues = emptyList(),
             source = TrackSource.LocalUri(uri.toString()),
-            isDemo = false
+            isDemo = false,
+            analysisState = AnalysisState.PENDING,
+            analysis = null,
+            analysisError = null
         )
     }
 
-    suspend fun decodeAndAnalyze(context: Context, baseInfo: TrackInfo): PcmAudioTrack = withContext(Dispatchers.IO) {
-        val uriStr = (baseInfo.source as? TrackSource.LocalUri)?.uriString
-            ?: error("Expected LocalUri track source")
-        val uri = Uri.parse(uriStr)
-
+    /**
+     * Decodes a local URI to 44.1 kHz stereo ShortArray without duplicating full ByteArray buffers.
+     * Supports cooperative coroutine cancellation between decoder frames.
+     */
+    suspend fun decodeToStereo44100(context: Context, uriString: String): ShortArray = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(uriString)
         val extractor = MediaExtractor()
-        extractor.setDataSource(context, uri, null)
+        try {
+            extractor.setDataSource(context, uri, null)
+        } catch (e: CancellationException) {
+            extractor.release()
+            throw e
+        } catch (e: Throwable) {
+            extractor.release()
+            throw IllegalStateException("URI inaccesible o archivo no soportado: ${e.message}", e)
+        }
 
         var audioTrackIndex = -1
         var format: MediaFormat? = null
@@ -109,21 +112,29 @@ object AudioDecoder {
 
         extractor.selectTrack(audioTrackIndex)
         val mime = format.getString(MediaFormat.KEY_MIME)!!
-        var srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        var srcChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        var srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+        var srcChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
 
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
 
-        val pcmOut = ByteArrayOutputStream(1024 * 1024)
         val bufferInfo = MediaCodec.BufferInfo()
         var sawInputEos = false
         var sawOutputEos = false
-        val maxSrcBytes = (MAX_DECODE_FRAMES.toLong() * srcSampleRate / TARGET_SAMPLE_RATE) * srcChannels * 2L
+        var maxSrcShorts = ((MAX_DECODE_FRAMES.toLong() * srcSampleRate) / TARGET_SAMPLE_RATE) * srcChannels
+
+        // Chunked ShortArray accumulation avoids ByteArrayOutputStream doubling & extra full byte[] copy
+        val chunks = ArrayList<ShortArray>(256)
+        var totalSrcShorts = 0L
+        var scratchBytes = ByteArray(16384)
+        var loopCount = 0
 
         try {
-            while (!sawOutputEos && pcmOut.size() < maxSrcBytes) {
+            while (!sawOutputEos && totalSrcShorts < maxSrcShorts) {
+                if ((loopCount++ and 31) == 0) {
+                    coroutineContext.ensureActive()
+                }
                 if (!sawInputEos) {
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
@@ -143,12 +154,22 @@ object AudioDecoder {
                 when {
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && bufferInfo.size > 0) {
+                        if (outBuf != null && bufferInfo.size >= 2) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val chunk = ByteArray(bufferInfo.size)
-                            outBuf.get(chunk)
-                            pcmOut.write(chunk)
+                            val byteCount = bufferInfo.size and -2
+                            if (scratchBytes.size < byteCount) {
+                                scratchBytes = ByteArray(byteCount)
+                            }
+                            outBuf.get(scratchBytes, 0, byteCount)
+                            val shortCount = byteCount / 2
+                            val chunkShorts = ShortArray(shortCount)
+                            java.nio.ByteBuffer.wrap(scratchBytes, 0, byteCount)
+                                .order(ByteOrder.LITTLE_ENDIAN)
+                                .asShortBuffer()
+                                .get(chunkShorts)
+                            chunks.add(chunkShorts)
+                            totalSrcShorts += shortCount
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -158,11 +179,12 @@ object AudioDecoder {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val newFormat = codec.outputFormat
                         if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            srcSampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            srcSampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
                         }
                         if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            srcChannels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                            srcChannels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
                         }
+                        maxSrcShorts = ((MAX_DECODE_FRAMES.toLong() * srcSampleRate) / TARGET_SAMPLE_RATE) * srcChannels
                     }
                 }
             }
@@ -172,34 +194,65 @@ object AudioDecoder {
             try { extractor.release() } catch (_: Throwable) {}
         }
 
-        val rawBytes = pcmOut.toByteArray()
-        val shortBuf = java.nio.ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val srcShorts = ShortArray(shortBuf.remaining())
-        shortBuf.get(srcShorts)
+        coroutineContext.ensureActive()
+        if (totalSrcShorts <= 0L) {
+            error("El archivo no contiene muestras de audio decodificables")
+        }
 
-        val stereo44k = convertToStereo44100(srcShorts, srcSampleRate, srcChannels)
-        val analysis = TrackAnalyzer.analyze(stereo44k, TARGET_SAMPLE_RATE)
+        val cappedSrcShorts = min(totalSrcShorts, maxSrcShorts).toInt()
+        val srcShorts = ShortArray(cappedSrcShorts)
+        var offset = 0
+        for (chunk in chunks) {
+            val toCopy = min(chunk.size, cappedSrcShorts - offset)
+            if (toCopy <= 0) break
+            System.arraycopy(chunk, 0, srcShorts, offset, toCopy)
+            offset += toCopy
+        }
+        chunks.clear()
+
+        convertToStereo44100(srcShorts, srcSampleRate, srcChannels)
+    }
+
+    /**
+     * Decodes AND analyzes a local track, returning both PCM buffer and READY [TrackInfo].
+     * If [existingAnalysis] is already provided and valid, skips redundant DSP analysis.
+     */
+    suspend fun decodeAndAnalyze(
+        context: Context,
+        baseInfo: TrackInfo,
+        existingAnalysis: MusicalAnalysis? = null
+    ): PcmAudioTrack = withContext(Dispatchers.IO) {
+        val uriStr = (baseInfo.source as? TrackSource.LocalUri)?.uriString
+            ?: error("Expected LocalUri track source")
+
+        val stereo44k = decodeToStereo44100(context, uriStr)
+        coroutineContext.ensureActive()
+
+        val analysis = existingAnalysis ?: TrackAnalyzer.analyze(stereo44k, TARGET_SAMPLE_RATE)
         val durationMs = ((stereo44k.size / 2) * 1000L) / TARGET_SAMPLE_RATE
 
         val analyzedInfo = baseInfo.copy(
-            bpm = analysis.bpm,
-            camelotKey = analysis.camelotKey,
-            musicalKey = analysis.musicalKey,
             durationMs = durationMs,
-            firstBeatMs = analysis.firstBeatMs,
-            mixInMs = analysis.mixInMs,
-            dropMs = analysis.dropMs,
-            breakdownMs = analysis.breakdownMs,
-            grooveLoopMs = analysis.grooveLoopMs,
-            mixOutMs = analysis.mixOutMs,
-            energy = analysis.energy,
-            vocalScore = analysis.vocalScore,
-            sections = analysis.sections,
-            waveform = analysis.waveform,
-            hotCues = analysis.hotCues
+            analysisState = AnalysisState.READY,
+            analysis = analysis,
+            analysisError = null
         )
 
         PcmAudioTrack(analyzedInfo, stereo44k, TARGET_SAMPLE_RATE)
+    }
+
+    /**
+     * Decodes a local track strictly for musical analysis and immediately discards the PCM buffer
+     * once [MusicalAnalysis] is extracted (keeps memory footprint low during library pre-analysis).
+     */
+    suspend fun analyzeOnly(context: Context, baseInfo: TrackInfo): Pair<MusicalAnalysis, Long> = withContext(Dispatchers.IO) {
+        val uriStr = (baseInfo.source as? TrackSource.LocalUri)?.uriString
+            ?: error("Expected LocalUri track source")
+        val stereo44k = decodeToStereo44100(context, uriStr)
+        coroutineContext.ensureActive()
+        val analysis = TrackAnalyzer.analyze(stereo44k, TARGET_SAMPLE_RATE)
+        val durationMs = ((stereo44k.size / 2) * 1000L) / TARGET_SAMPLE_RATE
+        analysis to durationMs
     }
 
     private fun convertToStereo44100(src: ShortArray, srcRate: Int, srcChannels: Int): ShortArray {

@@ -343,7 +343,7 @@ private fun ProDeckModule(
                     Text("DECK ${deck.deckId.name}", color = accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                     BeatPhaseLeds(barBeat = deck.barBeat, isPlaying = deck.isPlaying, accentColor = accentColor)
                     Text(
-                        text = "${deck.track?.camelotKey ?: "--"}  •  ${deck.currentSection.label}",
+                        text = "${deck.track?.displayKey ?: "--"}  •  ${deck.currentSection?.label ?: deck.track?.analysisState?.label ?: "--"}",
                         color = AuraColors.TextMuted,
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace

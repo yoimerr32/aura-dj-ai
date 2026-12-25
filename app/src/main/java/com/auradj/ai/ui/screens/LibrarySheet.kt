@@ -219,8 +219,8 @@ private fun LibraryTrackRow(
     onLoadC: () -> Unit,
     onQueueAction: () -> Unit
 ) {
-    val compat = remember(track.id, masterTrack?.id) {
-        if (masterTrack != null && masterTrack.id != track.id) {
+    val compat = remember(track.id, track.analysisRevision, masterTrack?.id, masterTrack?.analysisRevision) {
+        if (masterTrack != null && masterTrack.id != track.id && masterTrack.isAnalysisReady && track.isAnalysisReady) {
             TrackAnalyzer.computeMixCompatibility(masterTrack, track)
         } else null
     }
@@ -244,8 +244,13 @@ private fun LibraryTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val metaLine = if (track.isAnalysisReady) {
+                "${track.artist}  •  ${track.displayBpm} BPM  •  ${track.displayKey}  •  ${formatTimeMs(track.durationMs)}"
+            } else {
+                "${track.artist}  •  ${track.analysisState.label}  •  ${formatTimeMs(track.durationMs)}"
+            }
             Text(
-                text = "${track.artist}  •  ${"%.1f".format(track.bpm)} BPM  •  ${track.camelotKey}  •  ${formatTimeMs(track.durationMs)}",
+                text = metaLine,
                 color = AuraColors.TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -254,8 +259,20 @@ private fun LibraryTrackRow(
             )
             if (compat != null) {
                 Text(
-                    text = "Match ${compat.first}%  •  ${compat.second}",
-                    color = if (compat.first >= 82) AuraColors.SyncEmerald else AuraColors.TextMuted,
+                    text = "Match ${compat.score}%  •  ${compat.reason}",
+                    color = if (compat.score >= 82) AuraColors.SyncEmerald else AuraColors.TextMuted,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (!track.isAnalysisReady) {
+                Text(
+                    text = track.analysisError ?: when (track.analysisState) {
+                        com.auradj.ai.model.AnalysisState.ANALYZING -> "Analizando audio en segundo plano..."
+                        com.auradj.ai.model.AnalysisState.FAILED -> "Error de análisis (reproducción manual disponible)"
+                        else -> "Pendiente de análisis (reproducción manual disponible)"
+                    },
+                    color = if (track.analysisState == com.auradj.ai.model.AnalysisState.FAILED) AuraColors.PeakRed else AuraColors.TextMuted,
                     fontSize = 9.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

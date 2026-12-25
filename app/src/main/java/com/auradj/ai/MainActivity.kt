@@ -135,6 +135,33 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
                     onOpenLibrary = { showLibrary = true }
                 )
 
+                if (state.analysisProgress.isActive) {
+                    val prog = state.analysisProgress
+                    val frac = if (prog.totalCount > 0) (prog.completedCount.toFloat() / prog.totalCount.toFloat()).coerceIn(0f, 1f) else 0f
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0E1118))
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Analizando (${prog.completedCount}/${prog.totalCount}): ${prog.currentTrackTitle}",
+                            color = AuraColors.TextMuted,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${(frac * 100).toInt()}%",
+                            color = AuraColors.DeckACyan,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
                 Box(modifier = Modifier.weight(1f)) {
                     when (state.mode) {
                         AppMode.AUTO_DJ -> AutoDjScreen(
@@ -219,7 +246,7 @@ private fun AuraDjRootApp(viewModel: DjViewModel) {
 @Composable
 private fun StudioTopBar(
     mode: AppMode,
-    masterBpm: Float,
+    masterBpm: Float?,
     userTrackCount: Int,
     onModeSelected: (AppMode) -> Unit,
     onOpenLibrary: () -> Unit
@@ -237,7 +264,12 @@ private fun StudioTopBar(
             Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = AuraColors.DeckACyan, modifier = Modifier.size(18.dp))
             Column {
                 Text("AURA", color = AuraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.2.sp)
-                Text("${"%.1f".format(masterBpm)} BPM", color = AuraColors.TextMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                Text(
+                    text = masterBpm?.let { "${"%.1f".format(it)} BPM" } ?: "-- BPM",
+                    color = AuraColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
 

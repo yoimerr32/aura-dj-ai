@@ -516,7 +516,7 @@ private fun StudioMiniDeck(
                     isMaster -> "MASTER"
                     deck.syncEnabled -> "SYNC"
                     deck.activeFx != BeatFxType.NONE -> deck.activeFx.shortLabel
-                    else -> deck.currentSection.label
+                    else -> deck.currentSection?.label ?: deck.track?.analysisState?.label ?: "--"
                 },
                 color = if (isMaster) AuraColors.SyncEmerald else AuraColors.TextMuted,
                 fontSize = 8.5.sp,
@@ -706,8 +706,8 @@ private fun StudioQueueCard(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("%.0f".format(track.bpm), color = AuraColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                        Text(track.camelotKey, color = AuraColors.AiViolet, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                        Text(track.displayBpm, color = AuraColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                        Text(track.displayKey, color = AuraColors.AiViolet, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

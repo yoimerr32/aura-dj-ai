@@ -47,7 +47,7 @@ class StereoBiquad {
         b1 = ((2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0).toFloat()
         b2 = ((a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0).toFloat()
         a1 = ((-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) / a0).toFloat()
-        a2 = (((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) .toFloat() / a0.toFloat()
+        a2 = (((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0).toFloat()
     }
 
     fun setHighShelf(sampleRate: Float, freq: Float, gainDb: Float, slope: Float = 0.85f) {
@@ -142,8 +142,12 @@ class StereoBiquad {
 }
 
 /**
- * Real-time zero-latency 3-Stem Separator per deck (VOCAL / MELODY / BEAT+BASS).
- * Uses dual-stage crossover + Stereo Mid/Side Vocal Formant extraction with smooth anti-click ramping.
+ * Lightweight crossover + Mid/Side center-formant processor approximating Vocal / Melody / Beat
+ * attenuation in real time.
+ *
+ * NOTE: This is NOT neural source separation; it attenuates center-panned vocal formant bands
+ * (950 Hz & 2400 Hz) and splits low (<230 Hz) / high (>4600 Hz) bands. Auto-DJ only activates
+ * vocal ducking when overlapping intervals show genuine vocal conflict.
  */
 class RealTimeStemSeparator(sampleRate: Float = 44100f) {
     private val lowSplit = StereoBiquad().apply { setLowPass(sampleRate, 230f, 0.78f) }
@@ -154,13 +158,14 @@ class RealTimeStemSeparator(sampleRate: Float = 44100f) {
     private var curVocal = 1f
     private var curMelody = 1f
     private var curBeat = 1f
+    private var curAcapellaGain = 1f
 
     fun reset() {
         lowSplit.reset()
         highSplit.reset()
         vocalFormant1.reset()
         vocalFormant2.reset()
-        curVocal = 1f; curMelody = 1f; curBeat = 1f
+        curVocal = 1f; curMelody = 1f; curBeat = 1f; curAcapellaGain = 1f
     }
 
     fun processBlock(
@@ -199,7 +204,6 @@ class RealTimeStemSeparator(sampleRate: Float = 44100f) {
             val centerMid = (midL + midR) * 0.5f
             val sideMid = (midL - midR) * 0.5f
 
-            // Dual formant vocal extraction (fundamental chest/throat + clarity presence)
             val vf1 = vocalFormant1.processLeft(centerMid)
             val vf2 = vocalFormant2.processLeft(centerMid)
             val vocalCore = (vf1 + vf2 * 0.85f).coerceIn(-1.5f, 1.5f)
@@ -208,16 +212,17 @@ class RealTimeStemSeparator(sampleRate: Float = 44100f) {
             val beatHiGain = curBeat * 0.60f + curMelody * 0.28f + curVocal * 0.12f
             val outMidCenter = vocalCore * curVocal + nonVocalCenter * (curMelody * 0.65f + curBeat * 0.35f)
             val outMidSide = sideMid * curMelody
-            val acapellaGain = if (curBeat < 0.25f && curVocal > 0.7f) 1.34f else 1.0f
+            val targetAcapella = if (curBeat < 0.25f && curVocal > 0.7f) 1.34f else 1.0f
+            curAcapellaGain += 0.006f * (targetAcapella - curAcapellaGain)
 
-            left[i] = lowL * curBeat + (outMidCenter + outMidSide) * acapellaGain + hiL * beatHiGain
-            right[i] = lowR * curBeat + (outMidCenter - outMidSide) * acapellaGain + hiR * beatHiGain
+            left[i] = lowL * curBeat + (outMidCenter + outMidSide) * curAcapellaGain + hiL * beatHiGain
+            right[i] = lowR * curBeat + (outMidCenter - outMidSide) * curAcapellaGain + hiR * beatHiGain
         }
     }
 }
 
 /**
- * 3-Band DJ Isolator EQ + Pioneer-style Color FX Resonant Filter.
+ * 3-Band DJ EQ + Resonant Color FX Filter with smoothed parameter slewing to prevent clicks.
  */
 class DeckToneProcessor(private val sampleRate: Float = 44100f) {
     private val lowShelf = StereoBiquad()
@@ -225,15 +230,25 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
     private val highShelf = StereoBiquad()
     private val colorFilter = StereoBiquad()
 
+    private var smoothLow = 0.5f
+    private var smoothMid = 0.5f
+    private var smoothHigh = 0.5f
+    private var smoothFilter = 0.0f
+
     private var lastLow = -1f
     private var lastMid = -1f
     private var lastHigh = -1f
     private var lastFilter = 99f
+    private var lowActive = false
+    private var midActive = false
+    private var highActive = false
     private var filterActive = false
 
     fun reset() {
         lowShelf.reset(); midPeak.reset(); highShelf.reset(); colorFilter.reset()
+        smoothLow = 0.5f; smoothMid = 0.5f; smoothHigh = 0.5f; smoothFilter = 0.0f
         lastLow = -1f; lastMid = -1f; lastHigh = -1f; lastFilter = 99f
+        lowActive = false; midActive = false; highActive = false; filterActive = false
     }
 
     fun updateParameters(
@@ -245,40 +260,68 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
         killHigh: Boolean,
         filterValue: Float
     ) {
-        val effLow = if (killLow) 0f else eqLow.coerceIn(0f, 1f)
-        val effMid = if (killMid) 0f else eqMid.coerceIn(0f, 1f)
-        val effHigh = if (killHigh) 0f else eqHigh.coerceIn(0f, 1f)
+        val targetLow = if (killLow) 0f else eqLow.coerceIn(0f, 1f)
+        val targetMid = if (killMid) 0f else eqMid.coerceIn(0f, 1f)
+        val targetHigh = if (killHigh) 0f else eqHigh.coerceIn(0f, 1f)
+        val targetFilter = filterValue.coerceIn(-1f, 1f)
 
-        if (abs(effLow - lastLow) > 0.005f) {
-            lastLow = effLow
-            lowShelf.setLowShelf(sampleRate, 240f, knobToDb(effLow), 0.9f)
+        // Block-level slewing prevents abrupt coefficient jumps while remaining fast (~35ms settle)
+        smoothLow += 0.35f * (targetLow - smoothLow)
+        if (abs(targetLow - smoothLow) < 0.002f) smoothLow = targetLow
+        smoothMid += 0.35f * (targetMid - smoothMid)
+        if (abs(targetMid - smoothMid) < 0.002f) smoothMid = targetMid
+        smoothHigh += 0.35f * (targetHigh - smoothHigh)
+        if (abs(targetHigh - smoothHigh) < 0.002f) smoothHigh = targetHigh
+        smoothFilter += 0.32f * (targetFilter - smoothFilter)
+        if (abs(targetFilter - smoothFilter) < 0.002f) smoothFilter = targetFilter
+
+        if (abs(smoothLow - lastLow) > 0.004f) {
+            lastLow = smoothLow
+            if (abs(smoothLow - 0.5f) < 0.008f) {
+                lowActive = false
+                lowShelf.setBypass()
+            } else {
+                lowActive = true
+                lowShelf.setLowShelf(sampleRate, 240f, knobToDb(smoothLow), 0.9f)
+            }
         }
-        if (abs(effMid - lastMid) > 0.005f) {
-            lastMid = effMid
-            midPeak.setPeaking(sampleRate, 1150f, knobToDb(effMid), 0.85f)
+        if (abs(smoothMid - lastMid) > 0.004f) {
+            lastMid = smoothMid
+            if (abs(smoothMid - 0.5f) < 0.008f) {
+                midActive = false
+                midPeak.setBypass()
+            } else {
+                midActive = true
+                midPeak.setPeaking(sampleRate, 1150f, knobToDb(smoothMid), 0.85f)
+            }
         }
-        if (abs(effHigh - lastHigh) > 0.005f) {
-            lastHigh = effHigh
-            highShelf.setHighShelf(sampleRate, 4200f, knobToDb(effHigh), 0.9f)
+        if (abs(smoothHigh - lastHigh) > 0.004f) {
+            lastHigh = smoothHigh
+            if (abs(smoothHigh - 0.5f) < 0.008f) {
+                highActive = false
+                highShelf.setBypass()
+            } else {
+                highActive = true
+                highShelf.setHighShelf(sampleRate, 4200f, knobToDb(smoothHigh), 0.9f)
+            }
         }
 
-        val clampedFilter = filterValue.coerceIn(-1f, 1f)
-        if (abs(clampedFilter - lastFilter) > 0.005f) {
-            lastFilter = clampedFilter
+        if (abs(smoothFilter - lastFilter) > 0.004f) {
+            lastFilter = smoothFilter
             when {
-                abs(clampedFilter) < 0.03f -> {
+                abs(smoothFilter) < 0.03f -> {
                     filterActive = false
                     colorFilter.setBypass()
                 }
-                clampedFilter < 0f -> {
+                smoothFilter < 0f -> {
                     filterActive = true
-                    val amount = (-clampedFilter).coerceIn(0f, 1f)
+                    val amount = (-smoothFilter).coerceIn(0f, 1f)
                     val freq = (16000.0 * (120.0 / 16000.0).pow(amount.toDouble())).toFloat()
                     colorFilter.setLowPass(sampleRate, freq, 0.85f + amount * 2.1f)
                 }
                 else -> {
                     filterActive = true
-                    val amount = clampedFilter.coerceIn(0f, 1f)
+                    val amount = smoothFilter.coerceIn(0f, 1f)
                     val freq = (35.0 * (7600.0 / 35.0).pow(amount.toDouble())).toFloat()
                     colorFilter.setHighPass(sampleRate, freq, 0.85f + amount * 2.1f)
                 }
@@ -296,13 +339,22 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
     }
 
     fun processBlock(left: FloatArray, right: FloatArray, frames: Int) {
+        if (!lowActive && !midActive && !highActive && !filterActive) return
         for (i in 0 until frames) {
-            var l = lowShelf.processLeft(left[i])
-            var r = lowShelf.processRight(right[i])
-            l = midPeak.processLeft(l)
-            r = midPeak.processRight(r)
-            l = highShelf.processLeft(l)
-            r = highShelf.processRight(r)
+            var l = left[i]
+            var r = right[i]
+            if (lowActive) {
+                l = lowShelf.processLeft(l)
+                r = lowShelf.processRight(r)
+            }
+            if (midActive) {
+                l = midPeak.processLeft(l)
+                r = midPeak.processRight(r)
+            }
+            if (highActive) {
+                l = highShelf.processLeft(l)
+                r = highShelf.processRight(r)
+            }
             if (filterActive) {
                 l = colorFilter.processLeft(l)
                 r = colorFilter.processRight(r)
@@ -314,9 +366,8 @@ class DeckToneProcessor(private val sampleRate: Float = 44100f) {
 }
 
 /**
- * Studio-Grade 14-Effect Pro Club DSP Rack per deck:
- * ECHO, ECHO_SLAM, PING_PONG, REVERB, SHIMMER_VERB, FLANGER, PHASER,
- * TRANCE_GATE, NOISE_RISER, RADIO_BANDPASS, LOFI_CRUSH, AUTO_PAN, ROLL 1/4-1/16.
+ * Per-deck Beat FX Rack with split dry/insert path and post-fader independent Echo/Reverb
+ * tail return so crossfader transitions preserve decaying tails without abrupt cutoffs.
  */
 class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private val maxDelay = sampleRate * 2
@@ -326,6 +377,8 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private var echoHpStateL = 0f
     private var echoHpStateR = 0f
     private var slamCaptureRemaining = 0
+    private var slamDryEnv = 1.0f
+    private var echoTailEnergy = 0f
 
     // Reverb (Freeverb-style stereo combs + allpass)
     private val combDelaysL = intArrayOf(1557, 1617, 1491, 1422)
@@ -342,18 +395,20 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private val apIdxL = IntArray(2)
     private val apIdxR = IntArray(2)
     private val shimmerHp = StereoBiquad().apply { setHighPass(sampleRate.toFloat(), 1400f, 0.8f) }
+    private var reverbTailEnergy = 0f
 
-    // Flanger
+    // Flanger (independent phase + linear interpolation)
     private val flangerBufL = FloatArray(2048)
     private val flangerBufR = FloatArray(2048)
     private var flangerWrite = 0
-    private var modPhase = 0.0
+    private var flangerPhase = 0.0
 
-    // 4-Stage Stereo All-Pass Phaser
+    // 4-Stage Stereo All-Pass Phaser (independent phase + stereo LFO offset)
     private val phaserApL = FloatArray(4)
     private val phaserApR = FloatArray(4)
     private var phaserFbL = 0f
     private var phaserFbR = 0f
+    private var phaserPhase = 0.0
 
     // Radio Bandpass Filter
     private val radioFilter = StereoBiquad().apply { setBandPass(sampleRate.toFloat(), 1350f, 2.4f) }
@@ -384,8 +439,13 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
     private var rollLength = 11025
     private var lastFx: BeatFxType = BeatFxType.NONE
 
+    fun hasActiveTails(): Boolean = echoTailEnergy > 1e-5f || reverbTailEnergy > 1e-5f
+
     fun reset() {
         echoBufL.fill(0f); echoBufR.fill(0f)
+        echoHpStateL = 0f; echoHpStateR = 0f
+        echoTailEnergy = 0f
+        reverbTailEnergy = 0f
         for (i in 0 until 4) {
             combsL[i].fill(0f); combsR[i].fill(0f)
             combDampL[i] = 0f; combDampR[i] = 0f
@@ -397,6 +457,7 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
         phaserFbL = 0f; phaserFbR = 0f
         rollCaptured = false; rollCapturePos = 0; rollReadPos = 0
         slamCaptureRemaining = 0
+        slamDryEnv = 1.0f
         lastFx = BeatFxType.NONE
     }
 
@@ -405,6 +466,10 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
         return (((noiseSeed ushr 33).toInt() / 2147483647f) * 2f - 1f)
     }
 
+    /**
+     * Legacy single-buffer entry point (mixes tails directly into [left]/[right]).
+     * Used by unit tests and simple callers.
+     */
     fun processBlock(
         left: FloatArray,
         right: FloatArray,
@@ -413,9 +478,37 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
         wet: Float,
         bpm: Float
     ) {
-        val clampedBpm = bpm.coerceIn(70f, 185f)
-        val framesPerBeat = ((60.0 / clampedBpm) * sampleRate).toInt().coerceIn(8000, 40000)
+        val tailL = FloatArray(frames)
+        val tailR = FloatArray(frames)
+        processBlockSplit(left, right, tailL, tailR, frames, fxType, wet, bpm, sendScale = 1.0f)
+        for (i in 0 until frames) {
+            left[i] += tailL[i]
+            right[i] += tailR[i]
+        }
+    }
+
+    /**
+     * Zero-allocation split processor:
+     * - [left]/[right] receive dry + insert FX (subject to channel fader & crossfader).
+     * - [tailOutL]/[tailOutR] receive Echo/Reverb wet tails (routed post-crossfader so tails
+     *   decay naturally even when the crossfader moves completely to the incoming deck).
+     * - [sendScale] scales the input sent into Echo/Reverb (e.g. current fader/channel level).
+     */
+    fun processBlockSplit(
+        left: FloatArray,
+        right: FloatArray,
+        tailOutL: FloatArray,
+        tailOutR: FloatArray,
+        frames: Int,
+        fxType: BeatFxType,
+        wet: Float,
+        bpm: Float,
+        sendScale: Float = 1.0f
+    ) {
+        val clampedBpm = bpm.coerceIn(65f, 200f)
+        val framesPerBeat = ((60.0 / clampedBpm) * sampleRate).toInt().coerceIn(7000, 44000)
         val w = wet.coerceIn(0f, 1f)
+        val sendGain = sendScale.coerceIn(0f, 1.2f)
 
         if (fxType != lastFx) {
             when (fxType) {
@@ -428,9 +521,16 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                     }
                 }
                 BeatFxType.ECHO_SLAM -> {
-                    slamCaptureRemaining = (framesPerBeat / 3).coerceIn(2048, 12000)
+                    // Match capture duration exactly to echoDelayFrames (1/2 beat) so the first
+                    // frozen repeat emerges seamlessly with zero silence gap when dry fades out!
+                    slamCaptureRemaining = (framesPerBeat / 2).coerceIn(4096, maxDelay - 1)
+                    slamDryEnv = 1.0f
                 }
-                else -> {}
+                else -> {
+                    if (lastFx == BeatFxType.ECHO_SLAM) {
+                        slamCaptureRemaining = 0
+                    }
+                }
             }
             lastFx = fxType
         }
@@ -447,6 +547,9 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
         val reverbActive = fxType == BeatFxType.REVERB || fxType == BeatFxType.SHIMMER_VERB
         val isShimmer = fxType == BeatFxType.SHIMMER_VERB
 
+        val runEcho = echoActive || pingPongActive || echoSlamActive || echoTailEnergy > 1e-5f
+        val runReverb = reverbActive || reverbTailEnergy > 1e-5f
+
         val echoDelayFrames = when {
             echoSlamActive -> (framesPerBeat / 2).coerceIn(4096, maxDelay - 1)
             pingPongActive -> (framesPerBeat / 2).coerceIn(4096, maxDelay - 1)
@@ -456,13 +559,17 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
             echoSlamActive -> 0.72f
             pingPongActive -> 0.54f + w * 0.24f
             echoActive -> 0.56f + w * 0.24f
-            else -> 0.44f
+            else -> 0.52f
         }
 
         val gateStepFrames = (framesPerBeat / 4).coerceAtLeast(1024)
         val lfoRateHz = (clampedBpm / 60.0) / 8.0
         val panRateHz = (clampedBpm / 60.0) / 2.0
         val crushFactor = (2 + (w * 10f).toInt()).coerceIn(2, 14)
+        val flangerMask = flangerBufL.size - 1
+
+        var maxEchoSample = 0f
+        var maxRevSample = 0f
 
         for (i in 0 until frames) {
             var inL = left[i]
@@ -507,22 +614,24 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 inR = inR * (1f - w * 0.85f) + crushHoldR * (w * 0.85f)
             }
 
-            // 4. Stereo 4-Stage Phaser
+            // 4. Stereo 4-Stage Phaser (independent phase + stereo offset)
             if (fxType == BeatFxType.PHASER) {
-                modPhase += 2.0 * PI * lfoRateHz / sampleRate
-                if (modPhase > 2.0 * PI) modPhase -= 2.0 * PI
-                val sweep = (0.5 + 0.5 * sin(modPhase)).toFloat()
-                val coeff = (-0.82f + sweep * 1.42f).coerceIn(-0.88f, 0.88f)
+                phaserPhase += 2.0 * PI * lfoRateHz / sampleRate
+                if (phaserPhase > 2.0 * PI) phaserPhase -= 2.0 * PI
+                val sweepL = (0.5 + 0.5 * sin(phaserPhase)).toFloat()
+                val sweepR = (0.5 + 0.5 * sin(phaserPhase + 0.7)).toFloat()
+                val coeffL = (-0.82f + sweepL * 1.42f).coerceIn(-0.88f, 0.88f)
+                val coeffR = (-0.82f + sweepR * 1.42f).coerceIn(-0.88f, 0.88f)
 
                 var pL = inL + phaserFbL * 0.42f
                 var pR = inR + phaserFbR * 0.42f
                 for (st in 0 until 4) {
-                    val yL = coeff * pL + phaserApL[st]
-                    phaserApL[st] = pL - coeff * yL
+                    val yL = coeffL * pL + phaserApL[st]
+                    phaserApL[st] = pL - coeffL * yL
                     pL = yL
 
-                    val yR = coeff * pR + phaserApR[st]
-                    phaserApR[st] = pR - coeff * yR
+                    val yR = coeffR * pR + phaserApR[st]
+                    phaserApR[st] = pR - coeffR * yR
                     pR = yR
                 }
                 phaserFbL = pL.coerceIn(-1.2f, 1.2f)
@@ -531,19 +640,28 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 inR = inR * (1f - w * 0.45f) + pR * (w * 0.55f)
             }
 
-            // 5. Jet Flanger
+            // 5. Jet Flanger (fractional linear interpolation to eliminate zipper noise)
             if (fxType == BeatFxType.FLANGER) {
-                flangerBufL[flangerWrite] = inL
-                flangerBufR[flangerWrite] = inR
-                modPhase += 2.0 * PI * lfoRateHz / sampleRate
-                if (modPhase > 2.0 * PI) modPhase -= 2.0 * PI
-                val delayL = (22.0 + (0.5 + 0.5 * sin(modPhase)) * 240.0).toInt()
-                val delayR = (22.0 + (0.5 + 0.5 * sin(modPhase + 0.65)) * 240.0).toInt()
-                val flL = flangerBufL[(flangerWrite - delayL + flangerBufL.size) and (flangerBufL.size - 1)]
-                val flR = flangerBufR[(flangerWrite - delayR + flangerBufR.size) and (flangerBufR.size - 1)]
+                flangerPhase += 2.0 * PI * lfoRateHz / sampleRate
+                if (flangerPhase > 2.0 * PI) flangerPhase -= 2.0 * PI
+                val delayLF = 22.0 + (0.5 + 0.5 * sin(flangerPhase)) * 240.0
+                val delayRF = 22.0 + (0.5 + 0.5 * sin(flangerPhase + 0.65)) * 240.0
+
+                val dL0 = delayLF.toInt()
+                val fracL = (delayLF - dL0).toFloat()
+                val flL0 = flangerBufL[(flangerWrite - dL0 + flangerBufL.size) and flangerMask]
+                val flL1 = flangerBufL[(flangerWrite - dL0 - 1 + flangerBufL.size) and flangerMask]
+                val flL = flL0 + (flL1 - flL0) * fracL
+
+                val dR0 = delayRF.toInt()
+                val fracR = (delayRF - dR0).toFloat()
+                val flR0 = flangerBufR[(flangerWrite - dR0 + flangerBufR.size) and flangerMask]
+                val flR1 = flangerBufR[(flangerWrite - dR0 - 1 + flangerBufR.size) and flangerMask]
+                val flR = flR0 + (flR1 - flR0) * fracR
+
                 flangerBufL[flangerWrite] = (inL + flL * 0.48f).coerceIn(-1.5f, 1.5f)
                 flangerBufR[flangerWrite] = (inR + flR * 0.48f).coerceIn(-1.5f, 1.5f)
-                flangerWrite = (flangerWrite + 1) and (flangerBufL.size - 1)
+                flangerWrite = (flangerWrite + 1) and flangerMask
                 inL = inL * (1f - w * 0.45f) + flL * (w * 0.65f)
                 inR = inR * (1f - w * 0.45f) + flR * (w * 0.65f)
             }
@@ -577,94 +695,127 @@ class DeckBeatFxRack(private val sampleRate: Int = 44100) {
                 inR += nR * riserGain
             }
 
-            // 9. Dub Echo / Ping-Pong / Echo Slam Freeze
-            var readIdx = echoWrite - echoDelayFrames
-            if (readIdx < 0) readIdx += maxDelay
-            val delL = echoBufL[readIdx]
-            val delR = echoBufR[readIdx]
+            // Smooth dry gate for ECHO_SLAM (prevents 1-sample step click)
+            val targetSlamDry = if (echoSlamActive && slamCaptureRemaining <= 0) 0.0f else 1.0f
+            slamDryEnv += 0.008f * (targetSlamDry - slamDryEnv)
 
-            echoHpStateL += 0.045f * (delL - echoHpStateL)
-            echoHpStateR += 0.045f * (delR - echoHpStateR)
-            val hpDelL = delL - echoHpStateL
-            val hpDelR = delR - echoHpStateR
+            // 9. Dub Echo / Ping-Pong / Echo Slam Freeze (wet return routed to tailOut)
+            var tL = 0f
+            var tR = 0f
+            if (runEcho) {
+                var readIdx = echoWrite - echoDelayFrames
+                if (readIdx < 0) readIdx += maxDelay
+                val delL = echoBufL[readIdx]
+                val delR = echoBufR[readIdx]
 
-            val dryPass: Float
-            val sendL: Float
-            val sendR: Float
-            val echoReturn: Float
-            when {
-                echoSlamActive -> {
-                    if (slamCaptureRemaining > 0) {
-                        slamCaptureRemaining--
-                        dryPass = 1.0f; sendL = 0.95f; sendR = 0.95f; echoReturn = 0.65f
-                    } else {
-                        dryPass = 0.0f; sendL = 0.0f; sendR = 0.0f; echoReturn = 0.95f
+                echoHpStateL += 0.045f * (delL - echoHpStateL)
+                echoHpStateR += 0.045f * (delR - echoHpStateR)
+                val hpDelL = delL - echoHpStateL
+                val hpDelR = delR - echoHpStateR
+
+                val sendL: Float
+                val sendR: Float
+                val echoReturn: Float
+                when {
+                    echoSlamActive -> {
+                        if (slamCaptureRemaining > 0) {
+                            slamCaptureRemaining--
+                            sendL = 0.95f * sendGain; sendR = 0.95f * sendGain; echoReturn = 0.65f
+                        } else {
+                            sendL = 0.0f; sendR = 0.0f; echoReturn = 0.92f
+                        }
+                    }
+                    pingPongActive -> {
+                        sendL = w * sendGain; sendR = 0f; echoReturn = 0.80f * w
+                    }
+                    echoActive -> {
+                        sendL = w * sendGain; sendR = w * sendGain; echoReturn = 0.78f * w
+                    }
+                    else -> {
+                        sendL = 0f; sendR = 0f; echoReturn = 0.68f
                     }
                 }
-                pingPongActive -> {
-                    dryPass = 1.0f; sendL = w; sendR = 0f; echoReturn = 0.80f * w
-                }
-                echoActive -> {
-                    dryPass = 1.0f; sendL = w; sendR = w; echoReturn = 0.78f * w
-                }
-                else -> {
-                    dryPass = 1.0f; sendL = 0f; sendR = 0f; echoReturn = 0.48f
-                }
+
+                val writeL = (inL * sendL + hpDelR * echoFeedback).coerceIn(-1.5f, 1.5f)
+                val writeR = (inR * sendR + hpDelL * echoFeedback).coerceIn(-1.5f, 1.5f)
+                echoBufL[echoWrite] = writeL
+                echoBufR[echoWrite] = writeR
+                echoWrite++
+                if (echoWrite >= maxDelay) echoWrite = 0
+
+                val retL = delL * echoReturn
+                val retR = delR * echoReturn
+                tL += retL
+                tR += retR
+                val aE = maxOf(abs(delL), abs(delR), abs(writeL), abs(writeR))
+                if (aE > maxEchoSample) maxEchoSample = aE
             }
 
-            echoBufL[echoWrite] = (inL * sendL + hpDelR * echoFeedback).coerceIn(-1.5f, 1.5f)
-            echoBufR[echoWrite] = (inR * sendR + hpDelL * echoFeedback).coerceIn(-1.5f, 1.5f)
-            echoWrite++
-            if (echoWrite >= maxDelay) echoWrite = 0
+            val dryL = inL * slamDryEnv
+            val dryR = inR * slamDryEnv
 
-            val outAfterEchoL = inL * dryPass + delL * echoReturn
-            val outAfterEchoR = inR * dryPass + delR * echoReturn
+            // 10. Club Hall / Air Space Reverb (wet return routed to tailOut)
+            if (runReverb) {
+                val revSend = if (reverbActive) w * sendGain else 0f
+                val revMix = if (reverbActive) w * 0.72f else 0.45f
+                val revFb = if (isShimmer) 0.89f else if (reverbActive) 0.84f else 0.72f
 
-            // 10. Club Hall / Shimmer Air Space Reverb
-            val revSend = if (reverbActive) w else 0f
-            val revMix = if (reverbActive) w * 0.72f else 0.30f
-            val revFb = if (isShimmer) 0.89f else if (reverbActive) 0.84f else 0.64f
+                var sumL = 0f
+                var sumR = 0f
+                val revSrcL = dryL + tL * 0.35f
+                val revSrcR = dryR + tR * 0.35f
+                val revInL = (if (isShimmer) shimmerHp.processLeft(revSrcL) else revSrcL) * revSend * 0.25f
+                val revInR = (if (isShimmer) shimmerHp.processRight(revSrcR) else revSrcR) * revSend * 0.25f
 
-            var sumL = 0f
-            var sumR = 0f
-            val revInL = (if (isShimmer) shimmerHp.processLeft(outAfterEchoL) else outAfterEchoL) * revSend * 0.25f
-            val revInR = (if (isShimmer) shimmerHp.processRight(outAfterEchoR) else outAfterEchoR) * revSend * 0.25f
+                for (c in 0 until 4) {
+                    val iL = combIdxL[c]
+                    val outCL = combsL[c][iL]
+                    combDampL[c] = outCL * 0.72f + combDampL[c] * 0.28f
+                    combsL[c][iL] = revInL + combDampL[c] * revFb
+                    combIdxL[c] = if (iL + 1 >= combsL[c].size) 0 else iL + 1
+                    sumL += outCL
 
-            for (c in 0 until 4) {
-                val iL = combIdxL[c]
-                val outCL = combsL[c][iL]
-                combDampL[c] = outCL * 0.72f + combDampL[c] * 0.28f
-                combsL[c][iL] = revInL + combDampL[c] * revFb
-                combIdxL[c] = if (iL + 1 >= combsL[c].size) 0 else iL + 1
-                sumL += outCL
+                    val iR = combIdxR[c]
+                    val outCR = combsR[c][iR]
+                    combDampR[c] = outCR * 0.72f + combDampR[c] * 0.28f
+                    combsR[c][iR] = revInR + combDampR[c] * revFb
+                    combIdxR[c] = if (iR + 1 >= combsR[c].size) 0 else iR + 1
+                    sumR += outCR
+                }
 
-                val iR = combIdxR[c]
-                val outCR = combsR[c][iR]
-                combDampR[c] = outCR * 0.72f + combDampR[c] * 0.28f
-                combsR[c][iR] = revInR + combDampR[c] * revFb
-                combIdxR[c] = if (iR + 1 >= combsR[c].size) 0 else iR + 1
-                sumR += outCR
+                var apOutL = sumL
+                var apOutR = sumR
+                for (a in 0 until 2) {
+                    val idxL = apIdxL[a]
+                    val bufL = apL[a][idxL]
+                    apL[a][idxL] = apOutL + bufL * 0.5f
+                    apOutL = bufL - apOutL * 0.5f
+                    apIdxL[a] = if (idxL + 1 >= apL[a].size) 0 else idxL + 1
+
+                    val idxR = apIdxR[a]
+                    val bufR = apR[a][idxR]
+                    apR[a][idxR] = apOutR + bufR * 0.5f
+                    apOutR = bufR - apOutR * 0.5f
+                    apIdxR[a] = if (idxR + 1 >= apR[a].size) 0 else idxR + 1
+                }
+
+                val revOutL = apOutL * revMix
+                val revOutR = apOutR * revMix
+                tL += revOutL
+                tR += revOutR
+                val aR = maxOf(abs(apOutL), abs(apOutR), abs(revInL), abs(revInR))
+                if (aR > maxRevSample) maxRevSample = aR
             }
 
-            var apOutL = sumL
-            var apOutR = sumR
-            for (a in 0 until 2) {
-                val idxL = apIdxL[a]
-                val bufL = apL[a][idxL]
-                apL[a][idxL] = apOutL + bufL * 0.5f
-                apOutL = bufL - apOutL * 0.5f
-                apIdxL[a] = if (idxL + 1 >= apL[a].size) 0 else idxL + 1
-
-                val idxR = apIdxR[a]
-                val bufR = apR[a][idxR]
-                apR[a][idxR] = apOutR + bufR * 0.5f
-                apOutR = bufR - apOutR * 0.5f
-                apIdxR[a] = if (idxR + 1 >= apR[a].size) 0 else idxR + 1
-            }
-
-            left[i] = outAfterEchoL * (1f - (if (reverbActive) w * 0.24f else 0f)) + apOutL * revMix
-            right[i] = outAfterEchoR * (1f - (if (reverbActive) w * 0.24f else 0f)) + apOutR * revMix
+            val dryScale = 1f - (if (reverbActive) w * 0.24f else 0f)
+            left[i] = dryL * dryScale
+            right[i] = dryR * dryScale
+            tailOutL[i] = tL
+            tailOutR[i] = tR
         }
+
+        echoTailEnergy = if (runEcho) echoTailEnergy * 0.85f + maxEchoSample * 0.15f else 0f
+        reverbTailEnergy = if (runReverb) reverbTailEnergy * 0.85f + maxRevSample * 0.15f else 0f
     }
 }
 

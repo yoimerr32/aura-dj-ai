@@ -346,14 +346,14 @@ fun JogWheelPlatter(
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "%.1f".format(deck.effectiveBpm),
+                text = deck.displayEffectiveBpm,
                 color = if (deck.syncEnabled) AuraColors.SyncEmerald else AuraColors.TextPrimary,
                 fontSize = (sizeDp.value * 0.13f).coerceIn(10f, 15f).sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
             Text(
-                text = deck.track?.camelotKey ?: "--",
+                text = deck.track?.displayKey ?: "--",
                 color = accentColor,
                 fontSize = (sizeDp.value * 0.085f).coerceIn(8f, 10.5f).sp,
                 fontWeight = FontWeight.SemiBold,

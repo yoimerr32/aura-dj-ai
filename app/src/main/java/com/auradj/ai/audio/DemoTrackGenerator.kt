@@ -1,10 +1,14 @@
 package com.auradj.ai.audio
 
+import com.auradj.ai.model.AnalysisState
+import com.auradj.ai.model.HotCue
+import com.auradj.ai.model.MusicalAnalysis
 import com.auradj.ai.model.PcmAudioTrack
 import com.auradj.ai.model.SectionType
 import com.auradj.ai.model.SongSection
 import com.auradj.ai.model.TrackInfo
 import com.auradj.ai.model.TrackSource
+import com.auradj.ai.model.WaveformColumn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -14,10 +18,13 @@ import kotlin.math.sin
 import kotlin.math.tanh
 
 /**
- * Synthesizes 5 club-ready, multi-section stereo PCM tracks with authentic song anatomy:
- * Intro -> Vocal-Formant Verse -> Drop 1 -> Breakdown ("La Calmita") -> Build-up -> Drop 2 -> Groove Outro.
- * Center vocal-formant hooks contrast with wide stereo chords/percussion so real-time Stem Isolation,
- * Vocal Swaps, 3-Deck Bridges, Echo Slams, and Backspins shine immediately out of the box!
+ * On-demand synthesizer for 5 built-in demo tracks.
+ *
+ * Phase 1.10 memory optimization:
+ * - [getDemoCatalog] exposes lightweight metadata + known mathematical structure immediately
+ *   with ZERO PCM synthesis at startup (saves ~53 MB RAM when the user uses local music).
+ * - [getOrGenerate] synthesizes PCM strictly on demand and does NOT retain an unbounded static
+ *   PCM cache; buffer lifecycle is managed exclusively by [PcmMemoryCache].
  */
 object DemoTrackGenerator {
 
@@ -109,16 +116,31 @@ object DemoTrackGenerator {
         )
     )
 
-    private val cache = mutableMapOf<String, PcmAudioTrack>()
-
-    suspend fun getOrGenerateAll(): List<PcmAudioTrack> = withContext(Dispatchers.Default) {
-        specs.map { getOrGenerate(it.id) }
+    /**
+     * Lightweight metadata catalog with exact mathematical demo anatomy — allocates zero PCM.
+     */
+    fun getDemoCatalog(): List<TrackInfo> = specs.map { spec ->
+        val msPerBar = ((60000.0 / spec.bpm) * 4.0).toLong()
+        val durationMs = msPerBar * spec.bars
+        val sections = buildDemoSections(spec, msPerBar, durationMs)
+        val previewWave = List(160) { i ->
+            val frac = i / 160f
+            val bar = (frac * spec.bars).toInt()
+            val e = when {
+                bar < 4 -> 0.45f
+                bar in 16..19 -> 0.40f
+                bar >= spec.bars - 4 -> 0.58f
+                else -> 0.88f
+            }
+            WaveformColumn(e * 0.9f, e * 0.72f, e * 0.55f, e, if (bar in 4..19) 0.72f else 0.15f)
+        }
+        buildTrackInfo(spec, durationMs, sections, previewWave, overallEnergy = 0.82f)
     }
 
+    /**
+     * Synthesizes a single demo track's PCM on demand (zero startup overhead).
+     */
     suspend fun getOrGenerate(demoId: String): PcmAudioTrack = withContext(Dispatchers.Default) {
-        synchronized(cache) {
-            cache[demoId]?.let { return@withContext it }
-        }
         val spec = specs.first { it.id == demoId }
         val pcm = synthesizeTrack(spec)
         val analysis = TrackAnalyzer.analyze(
@@ -131,94 +153,103 @@ object DemoTrackGenerator {
 
         val msPerBar = ((60000.0 / spec.bpm) * 4.0).toLong()
         val durationMs = ((pcm.size / 2) * 1000L) / SAMPLE_RATE
-        val sections = listOf(
-            SongSection(SectionType.INTRO, 0L, msPerBar * 4, 0.48f, 0.15f, 0.65f),
-            SongSection(SectionType.VERSE_VOCAL, msPerBar * 4, msPerBar * 8, 0.68f, 0.85f, 0.72f),
-            SongSection(SectionType.DROP, msPerBar * 8, msPerBar * 16, 0.96f, 0.78f, 0.98f),
-            SongSection(SectionType.BREAKDOWN, msPerBar * 16, msPerBar * 20, 0.42f, 0.90f, 0.18f),
-            SongSection(SectionType.BUILDUP, msPerBar * 20, msPerBar * 22, 0.76f, 0.65f, 0.40f),
-            SongSection(SectionType.DROP, msPerBar * 22, msPerBar * (spec.bars - 4), 0.98f, 0.72f, 0.98f),
-            SongSection(SectionType.GROOVE, msPerBar * (spec.bars - 4), durationMs, 0.62f, 0.12f, 0.82f)
-        )
+        val sections = buildDemoSections(spec, msPerBar, durationMs)
+        val info = buildTrackInfo(spec, durationMs, sections, analysis.waveform, analysis.energy)
+        PcmAudioTrack(info, pcm, SAMPLE_RATE)
+    }
 
-        val info = TrackInfo(
-            id = spec.id,
-            title = spec.title,
-            artist = spec.artist,
-            genre = spec.genre,
+    private fun buildDemoSections(spec: DemoSpec, msPerBar: Long, durationMs: Long): List<SongSection> = listOf(
+        SongSection(SectionType.INTRO, 0L, msPerBar * 4, 0.48f, 0.15f, 0.65f),
+        SongSection(SectionType.VERSE_VOCAL, msPerBar * 4, msPerBar * 8, 0.68f, 0.85f, 0.72f),
+        SongSection(SectionType.DROP, msPerBar * 8, msPerBar * 16, 0.96f, 0.78f, 0.98f),
+        SongSection(SectionType.BREAKDOWN, msPerBar * 16, msPerBar * 20, 0.42f, 0.90f, 0.18f),
+        SongSection(SectionType.BUILDUP, msPerBar * 20, msPerBar * 22, 0.76f, 0.65f, 0.40f),
+        SongSection(SectionType.DROP, msPerBar * 22, msPerBar * (spec.bars - 4), 0.98f, 0.72f, 0.98f),
+        SongSection(SectionType.GROOVE, msPerBar * (spec.bars - 4), durationMs, 0.62f, 0.12f, 0.82f)
+    )
+
+    private fun buildTrackInfo(
+        spec: DemoSpec,
+        durationMs: Long,
+        sections: List<SongSection>,
+        waveform: List<WaveformColumn>,
+        overallEnergy: Float
+    ): TrackInfo {
+        val msPerBar = ((60000.0 / spec.bpm) * 4.0).toLong()
+        val analysis = MusicalAnalysis(
+            revision = TrackAnalyzer.nextRevision(),
             bpm = spec.bpm,
+            bpmConfidence = 1.0f,
             camelotKey = spec.camelot,
             musicalKey = spec.musicalKey,
-            durationMs = durationMs,
+            keyConfidence = 1.0f,
             firstBeatMs = 0L,
+            beatPhaseConfidence = 1.0f,
             mixInMs = 0L,
             dropMs = msPerBar * 8,
             breakdownMs = msPerBar * 16,
             grooveLoopMs = msPerBar * (spec.bars - 4),
             mixOutMs = msPerBar * (spec.bars - 6),
-            energy = analysis.energy,
+            energy = overallEnergy,
             vocalScore = 0.78f,
             sections = sections,
-            waveform = analysis.waveform,
+            waveform = waveform,
             hotCues = listOf(
-                com.auradj.ai.model.HotCue(0, 0L, "INTRO", 0xFF00E5FF),
-                com.auradj.ai.model.HotCue(1, msPerBar * 8, "DROP", 0xFFFF5E3A),
-                com.auradj.ai.model.HotCue(2, msPerBar * 16, "CALMA", 0xFF38BDF8),
-                com.auradj.ai.model.HotCue(3, msPerBar * (spec.bars - 4), "GROOVE", 0xFF10B981)
-            ),
-            source = TrackSource.Demo(spec.id),
-            isDemo = true
+                HotCue(0, 0L, "INTRO", 0xFF00E5FF),
+                HotCue(1, msPerBar * 8, "DROP", 0xFFFF5E3A),
+                HotCue(2, msPerBar * 16, "CALMA", 0xFF38BDF8),
+                HotCue(3, msPerBar * (spec.bars - 4), "GROOVE", 0xFF10B981)
+            )
         )
-        val track = PcmAudioTrack(info, pcm, SAMPLE_RATE)
-        synchronized(cache) {
-            cache[demoId] = track
-        }
-        track
+        return TrackInfo(
+            id = spec.id,
+            title = spec.title,
+            artist = spec.artist,
+            genre = spec.genre,
+            durationMs = durationMs,
+            source = TrackSource.Demo(spec.id),
+            isDemo = true,
+            analysisState = AnalysisState.READY,
+            analysis = analysis
+        )
     }
 
     private fun midiToHz(midi: Float): Double = 440.0 * 2.0.pow((midi - 69.0) / 12.0)
 
     private fun synthesizeTrack(spec: DemoSpec): ShortArray {
-        val secPerBeat = 60.0 / spec.bpm
+        val framesPerBeat = (60.0 / spec.bpm) * SAMPLE_RATE
         val totalBeats = spec.bars * 4
-        val totalFrames = (totalBeats * secPerBeat * SAMPLE_RATE).toInt()
+        val totalFrames = (totalBeats * framesPerBeat).toInt()
         val out = ShortArray(totalFrames * 2)
 
-        val framesPerBeat = secPerBeat * SAMPLE_RATE
         val framesPer16th = framesPerBeat / 4.0
-
-        var noiseSeed = spec.id.hashCode().toLong() * 6364136223846793005L + 1442695040888963407L
-        fun nextNoise(): Float {
-            noiseSeed = noiseSeed * 6364136223846793005L + 1442695040888963407L
-            return (((noiseSeed ushr 33).toInt() / 2147483647f) * 2f - 1f)
-        }
-
-        val bassPattern = when (spec.patternStyle) {
-            PatternStyle.TECH_HOUSE -> intArrayOf(0, -1, 0, -1, -1, 0, 2, -1, 0, -1, 3, -1, -1, 2, 0, -1)
-            PatternStyle.AFRO_HOUSE -> intArrayOf(0, -1, -1, 0, -1, -1, 2, -1, 0, -1, 3, -1, -1, 1, -1, 0)
-            PatternStyle.GUARACHA -> intArrayOf(0, 0, -1, 0, 2, -1, 0, 3, 0, 0, -1, 2, 4, -1, 3, 0)
-            PatternStyle.MELODIC_TECHNO -> intArrayOf(0, 0, 0, 0, 0, 0, 2, 2, 3, 3, 3, 3, 2, 2, 1, 1)
-            PatternStyle.REGGAETON -> intArrayOf(0, -1, -1, 0, -1, -1, 0, -1, 3, -1, -1, 3, -1, -1, 2, -1)
-        }
-
-        // Center-panned rhythmic vocal-formant melody hook
-        val vocalPattern = when (spec.patternStyle) {
-            PatternStyle.TECH_HOUSE -> intArrayOf(4, -1, 4, -1, 3, -1, 2, -1, 4, -1, 5, -1, 3, -1, 2, -1)
-            PatternStyle.AFRO_HOUSE -> intArrayOf(0, -1, 2, 3, -1, 2, 0, -1, 3, -1, 4, 3, -1, 2, 0, -1)
-            PatternStyle.GUARACHA -> intArrayOf(5, -1, 5, 4, 5, -1, 3, 4, 5, -1, 5, 3, 2, -1, 3, 4)
-            PatternStyle.MELODIC_TECHNO -> intArrayOf(0, 2, 4, 5, 4, 2, 3, 5, 0, 2, 4, 5, 3, 2, 1, 2)
-            PatternStyle.REGGAETON -> intArrayOf(4, -1, -1, 3, 2, -1, 3, -1, 4, -1, -1, 5, 3, -1, 2, -1)
-        }
-
         var bassPhase = 0.0
         var vocalPhase = 0.0
         var vocalFormantPhase = 0.0
         var padPhase1 = 0.0
         var padPhase2 = 0.0
         var padPhase3 = 0.0
-        var bassLp = 0f
-        var hatHp = 0f
-        var prevNoise = 0f
+        var noiseState = (spec.id.hashCode().toLong() shl 16) xor 0x1337BEEFL
+
+        fun nextNoise(): Float {
+            noiseState = noiseState * 6364136223846793005L + 1442695040888963407L
+            return (((noiseState ushr 33).toInt() / 2147483647f) * 2f - 1f)
+        }
+
+        val bassPattern = when (spec.patternStyle) {
+            PatternStyle.TECH_HOUSE -> intArrayOf(0, -1, 0, -1, -1, 0, 2, -1, 0, -1, 3, -1, -1, 2, 0, -1)
+            PatternStyle.AFRO_HOUSE -> intArrayOf(0, -1, -1, 0, -1, -1, 2, -1, 0, -1, 3, -1, 2, -1, -1, 0)
+            PatternStyle.GUARACHA -> intArrayOf(0, -1, 0, 2, -1, 0, 3, -1, 0, -1, 2, 0, 3, -1, 5, -1)
+            PatternStyle.MELODIC_TECHNO -> intArrayOf(0, 0, -1, 0, 2, -1, 0, 3, 0, 0, -1, 2, 3, -1, 5, -1)
+            PatternStyle.REGGAETON -> intArrayOf(0, -1, -1, 0, -1, -1, 3, -1, 0, -1, -1, 2, -1, -1, 0, -1)
+        }
+
+        val vocalPattern = when (spec.patternStyle) {
+            PatternStyle.GUARACHA -> intArrayOf(0, -1, 2, 3, -1, 5, 3, -1, 2, -1, 3, 5, 4, -1, 2, -1)
+            PatternStyle.REGGAETON -> intArrayOf(0, -1, -1, 2, -1, 3, -1, 2, 0, -1, 4, -1, 3, -1, 2, -1)
+            PatternStyle.AFRO_HOUSE -> intArrayOf(0, -1, 2, -1, -1, 3, 2, -1, 0, -1, -1, 5, 3, -1, 2, -1)
+            else -> intArrayOf(0, -1, 3, -1, 2, -1, 5, -1, 3, -1, 2, -1, 0, -1, -1, -1)
+        }
 
         val chord1 = midiToHz((spec.rootMidi + 12).toFloat())
         val chord2 = midiToHz((spec.rootMidi + 12 + spec.scaleIntervals[1]).toFloat())
@@ -226,89 +257,84 @@ object DemoTrackGenerator {
 
         for (f in 0 until totalFrames) {
             val exactBeat = f / framesPerBeat
-            val bar = (exactBeat / 4.0).toInt()
-            val beatInBar = (exactBeat % 4.0).toInt()
-            val beatFrac = exactBeat - exactBeat.toInt()
-            val step16 = ((f / framesPer16th).toInt()) % 16
-            val stepFrac = (f / framesPer16th) - (f / framesPer16th).toInt()
+            val beatIdx = exactBeat.toInt()
+            val bar = beatIdx / 4
+            val beatFrac = exactBeat - beatIdx
+            val tBeat = beatFrac * (60.0 / spec.bpm)
+
+            val step16Global = (f / framesPer16th).toInt()
+            val step16 = step16Global % 16
+            val tStep = (f - step16Global * framesPer16th) / SAMPLE_RATE
 
             val isIntro = bar < 4
             val isVerse = bar in 4..7
             val isDrop1 = bar in 8..15
-            val isBreakdown = bar in 16..19 // "La calmita" — bass/kick cuts out, vocal & stereo pads float!
+            val isBreakdown = bar in 16..19
             val isBuildup = bar in 20..21
             val isDrop2 = bar in 22..(spec.bars - 5)
             val isGrooveOutro = bar >= (spec.bars - 4)
 
-            // 1. PUNCHY KICK (drops out in Breakdown / "calmita" and final buildup bar!)
-            val kickActive = !isBreakdown && !(isBuildup && bar == 21 && beatInBar >= 2)
-            val triggerKick = step16 % 4 == 0
+            val hasKick = when {
+                isBreakdown -> false
+                isBuildup -> (step16 % 2 == 0)
+                else -> true
+            }
             var kick = 0f
-            if (kickActive && triggerKick) {
-                val tBeat = beatFrac * secPerBeat
-                if (tBeat < 0.28) {
-                    val pitchSweep = 46.0 + 135.0 * exp(-tBeat * 36.0)
-                    val env = exp(-tBeat * 11.5)
-                    val click = exp(-tBeat * 180.0) * 0.45
-                    kick = (sin(2.0 * PI * pitchSweep * tBeat) * env + click).toFloat() * 0.78f
+            if (hasKick) {
+                val kickTime = if (isBuildup) tStep * 2.0 else tBeat
+                if (kickTime < 0.24) {
+                    val fKick = 44.0 + 135.0 * exp(-kickTime * 36.0)
+                    val kEnv = exp(-kickTime * 11.5)
+                    val click = if (kickTime < 0.005) (1.0 - kickTime / 0.005) * 0.35 else 0.0
+                    val kGain = if (isIntro || isGrooveOutro) 0.56f else if (isVerse) 0.62f else 0.72f
+                    kick = ((sin(2.0 * PI * fKick * kickTime) * kEnv + click) * kGain).toFloat()
                 }
             }
 
-            // 2. CLAP / DEMBOW SNARE / BUILDUP ROLL
-            val tStep = stepFrac * (secPerBeat / 4.0)
-            val noise = nextNoise()
-            val hpNoise = noise - prevNoise * 0.88f
-            prevNoise = noise
-
-            val triggerSnare = when (spec.patternStyle) {
+            var snareL = 0f
+            var snareR = 0f
+            val isSnareStep = when (spec.patternStyle) {
                 PatternStyle.REGGAETON -> (step16 == 3 || step16 == 6 || step16 == 11 || step16 == 14)
                 else -> (step16 == 4 || step16 == 12)
             }
-            val triggerBuildRoll = isBuildup && (if (bar == 20) step16 % 4 == 0 else if (beatInBar < 2) step16 % 2 == 0 else true)
-
-            var snareL = 0f
-            var snareR = 0f
-            if ((triggerSnare && !isIntro && !isBreakdown) || triggerBuildRoll) {
-                val env = exp(-tStep * 28.0).toFloat()
-                val body = sin(2.0 * PI * (185.0 + 90.0 * exp(-tStep * 40.0)) * tStep).toFloat() * 0.42f
-                val snap = hpNoise * 0.65f
-                val lvl = if (triggerBuildRoll) 0.28f + 0.36f * (beatInBar / 3f) else 0.42f
-                snareL = (body + snap * 0.90f) * env * lvl
-                snareR = (body + snap * 1.10f) * env * lvl
+            if ((isSnareStep && !isIntro && !isBreakdown) || (isBuildup && step16 % 2 == 0)) {
+                if (tStep < 0.14) {
+                    val sEnv = exp(-tStep * 24.0).toFloat()
+                    val tone = sin(2.0 * PI * 195.0 * tStep).toFloat() * 0.45f
+                    val nL = nextNoise()
+                    val nR = nextNoise()
+                    snareL = (nL * 0.48f + tone) * sEnv * 0.38f
+                    snareR = (nR * 0.48f + tone) * sEnv * 0.38f
+                }
             }
 
-            // 3. WIDE STEREO HI-HATS & SHAKERS
-            val hatAccent = when (spec.patternStyle) {
-                PatternStyle.AFRO_HOUSE -> if (step16 % 2 == 0) 0.38f else 0.78f
-                PatternStyle.GUARACHA -> if (step16 % 4 == 2) 0.88f else 0.26f
-                else -> if (step16 % 4 == 2) 0.76f else if (step16 % 2 == 1) 0.30f else 0.12f
+            var hatL = 0f
+            var hatR = 0f
+            if (!isBreakdown && (step16 % 2 == 1 || (spec.patternStyle == PatternStyle.GUARACHA && step16 % 4 == 2))) {
+                if (tStep < 0.07) {
+                    val hEnv = exp(-tStep * 52.0).toFloat()
+                    val hAmp = if (isIntro || isGrooveOutro) 0.15f else 0.21f
+                    hatL = nextNoise() * hEnv * hAmp
+                    hatR = nextNoise() * hEnv * hAmp * 0.92f
+                }
             }
-            hatHp = hpNoise - hatHp * 0.3f
-            val hatEnv = exp(-tStep * (if (step16 % 4 == 2) 22.0 else 56.0)).toFloat()
-            val hatBase = hatHp * hatEnv * hatAccent * (if (isBreakdown) 0.08f else 0.23f)
-            val hatPan = if (step16 % 2 == 0) 0.35f else -0.35f
-            val hatL = hatBase * (1f - hatPan)
-            val hatR = hatBase * (1f + hatPan)
 
-            // 4. ROLLING MONO SUB/BASS (with sidechain pump, muted during Breakdown!)
-            val sidechain = if (kickActive) (1.0 - exp(-beatFrac * 7.5)).toFloat().coerceIn(0.14f, 1f) else 1f
-            val bassDegree = bassPattern[step16]
             var bass = 0f
-            if (bassDegree >= 0 && !isBreakdown && !isBuildup) {
-                val semi = spec.scaleIntervals[bassDegree % spec.scaleIntervals.size]
-                val freq = midiToHz((spec.rootMidi + semi).toFloat())
-                bassPhase += 2.0 * PI * freq / SAMPLE_RATE
-                if (bassPhase > 2.0 * PI) bassPhase -= 2.0 * PI
-                val saw = ((bassPhase / PI) - 1.0).toFloat()
-                val sub = sin(bassPhase).toFloat()
-                val rawBass = sub * 0.68f + saw * 0.40f
-                val cutoff = if (isDrop1 || isDrop2) 0.22f else 0.10f
-                bassLp += cutoff * (rawBass - bassLp)
-                val noteEnv = exp(-tStep * 8.5).toFloat()
-                bass = bassLp * noteEnv * sidechain * 0.56f
+            val sidechain = if (hasKick) (0.28f + 0.72f * (1.0 - exp(-tBeat * 15.0)).toFloat()) else 1.0f
+            if (!isIntro && !isBreakdown) {
+                val deg = bassPattern[step16]
+                if (deg >= 0) {
+                    val semi = spec.scaleIntervals[deg % spec.scaleIntervals.size]
+                    val freq = midiToHz((spec.rootMidi + semi).toFloat())
+                    bassPhase += 2.0 * PI * freq / SAMPLE_RATE
+                    if (bassPhase > 2.0 * PI) bassPhase -= 2.0 * PI
+                    val wave = (sin(bassPhase) + 0.45 * sin(2.0 * bassPhase) + 0.22 * sin(3.0 * bassPhase)).toFloat()
+                    val bEnv = exp(-tStep * 6.5).toFloat()
+                    val bGain = if (isDrop1 || isDrop2) 0.38f else 0.26f
+                    bass = tanh(wave * 1.4f) * bEnv * sidechain * bGain
+                }
             }
 
-            // 5. WIDE STEREO CHORD PADS (anti-phase wide L/R so Stem Melody stays rich even when Vocal is muted!)
             var padL = 0f
             var padR = 0f
             if (!isIntro && !isGrooveOutro) {
@@ -325,12 +351,10 @@ object DemoTrackGenerator {
                     isDrop1 || isDrop2 -> 0.17f * sidechain
                     else -> 0.12f * sidechain
                 }
-                // Deliberate stereo width (Mid + Side)
                 padL = (p1 * 0.5f + p2 * 0.9f - p3 * 0.45f) * padGain
                 padR = (p1 * 0.5f - p2 * 0.45f + p3 * 0.9f) * padGain
             }
 
-            // 6. CENTER-PANNED FORMANT VOCAL-STYLE LEAD HOOK (active in Verse, Drop, & Breakdown — strictly Mono Center!)
             var vocalCenter = 0f
             if (isVerse || isDrop1 || isBreakdown || isDrop2) {
                 val deg = vocalPattern[step16]
@@ -341,7 +365,6 @@ object DemoTrackGenerator {
                     val bend = if (spec.patternStyle == PatternStyle.GUARACHA) (1.0 + 0.11 * exp(-tStep * 30.0)) else 1.0
                     val vibrato = 1.0 + 0.008 * sin(exactBeat * 6.0 * PI)
                     vocalPhase += 2.0 * PI * freq * bend * vibrato / SAMPLE_RATE
-                    // Vowel-like formant carrier around 1150 Hz
                     vocalFormantPhase += 2.0 * PI * (freq * 2.5) / SAMPLE_RATE
                     if (vocalPhase > 2.0 * PI) vocalPhase -= 2.0 * PI
                     if (vocalFormantPhase > 2.0 * PI) vocalFormantPhase -= 2.0 * PI

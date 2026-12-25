@@ -6,6 +6,7 @@ import com.auradj.ai.audio.DemoTrackGenerator
 import com.auradj.ai.audio.DjAudioEngine
 import com.auradj.ai.audio.MasterLimiter
 import com.auradj.ai.audio.RealTimeStemSeparator
+import com.auradj.ai.audio.SyncMode
 import com.auradj.ai.audio.TrackAnalyzer
 import com.auradj.ai.model.BeatFxType
 import com.auradj.ai.model.DeckId
@@ -13,6 +14,7 @@ import com.auradj.ai.model.SectionType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -25,15 +27,18 @@ class DjEngineUnitTest {
     @Test
     fun demoTracksHaveRichAnatomySectionsAndBpm() = runBlocking {
         val track = DemoTrackGenerator.getOrGenerate("demo_neon_pulse")
-        assertEquals(124.0f, track.info.bpm, 0.1f)
+        val analysis = track.info.analysis
+        assertNotNull(analysis)
+        assertEquals(124.0f, analysis!!.bpm, 0.1f)
         assertTrue("Track should have > 45s duration", track.durationMs > 45_000L)
-        assertTrue("Sections should include BREAKDOWN (calmita)", track.info.sections.any { it.type == SectionType.BREAKDOWN })
-        assertTrue("Sections should include DROP", track.info.sections.any { it.type == SectionType.DROP })
-        assertTrue("Breakdown should come after first drop", track.info.breakdownMs > track.info.dropMs)
+        assertTrue("Sections should include BREAKDOWN (calmita)", analysis.sections.any { it.type == SectionType.BREAKDOWN })
+        assertTrue("Sections should include DROP", analysis.sections.any { it.type == SectionType.DROP })
+        assertTrue("Breakdown should come after first drop", analysis.breakdownMs > analysis.dropMs)
 
-        // Blind DSP analyzer detects BPM and generates sections on raw PCM
+        // Blind DSP analyzer detects BPM accurately with parabolic interpolation
         val blindAnalysis = TrackAnalyzer.analyze(track.pcmStereo, 44100)
-        assertTrue("Estimated BPM (${blindAnalysis.bpm}) close to 124", abs(blindAnalysis.bpm - 124f) < 6f)
+        assertTrue("Estimated BPM (${blindAnalysis.bpm}) close to 124", abs(blindAnalysis.bpm - 124f) < 2.0f)
+        assertTrue("BPM confidence should be positive", blindAnalysis.bpmConfidence > 0.25f)
         assertTrue("Blind analysis should segment track into multiple sections", blindAnalysis.sections.size >= 4)
     }
 
@@ -44,7 +49,6 @@ class DjEngineUnitTest {
         val left = FloatArray(frames)
         val right = FloatArray(frames)
 
-        // Synthesize a test signal: 70Hz mono kick/bass + 1200Hz center vocal + 1200Hz wide stereo synth (L = +s, R = -s)
         for (i in 0 until frames) {
             val t = i / 44100.0
             val bass = (0.45 * sin(2.0 * PI * 70.0 * t)).toFloat()
@@ -53,17 +57,15 @@ class DjEngineUnitTest {
             right[i] = bass + vocalCenter
         }
 
-        // Mute VOCAL stem while keeping BEAT=1.0 and MELODY=1.0
         val outL = left.copyOf()
         val outR = right.copyOf()
-        // Process twice to settle smoother
         sep.processBlock(outL, outR, frames, targetVocal = 0.0f, targetMelody = 1.0f, targetBeat = 1.0f)
         sep.processBlock(outL, outR, frames, targetVocal = 0.0f, targetMelody = 1.0f, targetBeat = 1.0f)
 
         val rmsOrig = sqrt(left.map { it * it }.average().toFloat())
         val rmsNoVocal = sqrt(outL.map { it * it }.average().toFloat())
-        assertTrue("Muting VOCAL should significantly attenuate center 1200Hz vocal ($rmsNoVocal < $rmsOrig)", rmsNoVocal < rmsOrig * 0.85f)
-        assertTrue("Low 70Hz bass must remain punchy when VOCAL is muted ($rmsNoVocal > 0.15)", rmsNoVocal > 0.15f)
+        assertTrue("Muting VOCAL should attenuate center 1200Hz vocal ($rmsNoVocal < $rmsOrig)", rmsNoVocal < rmsOrig * 0.85f)
+        assertTrue("Low 70Hz bass must remain punchy ($rmsNoVocal > 0.15)", rmsNoVocal > 0.15f)
     }
 
     @Test
@@ -98,15 +100,14 @@ class DjEngineUnitTest {
 
         engine.deckA.loadTrack(tA, autoSeekMs = 15_000L)
         engine.deckB.loadTrack(tB, autoSeekMs = 0L)
-        engine.deckC.loadTrack(tC, autoSeekMs = tC.info.grooveLoopMs)
+        engine.deckC.loadTrack(tC, autoSeekMs = tC.info.analysis!!.grooveLoopMs)
 
         engine.deckA.isPlaying = true
-        assertTrue(engine.syncDeckTo(DeckId.B, DeckId.A, snapPhase = true))
-        assertTrue(engine.syncDeckTo(DeckId.C, DeckId.A, snapPhase = true))
-        assertEquals(124.0f, engine.deckB.getEffectiveBpm(), 0.2f)
-        assertEquals(124.0f, engine.deckC.getEffectiveBpm(), 0.2f)
+        assertTrue(engine.syncDeckTo(DeckId.B, DeckId.A, snapPhase = true, mode = SyncMode.AUTO_DJ))
+        assertTrue(engine.syncDeckTo(DeckId.C, DeckId.A, snapPhase = true, mode = SyncMode.AUTO_DJ))
+        assertEquals(124.0f, engine.deckB.getEffectiveBpmOrNull()!!, 0.2f)
+        assertEquals(124.0f, engine.deckC.getEffectiveBpmOrNull()!!, 0.2f)
 
-        // Verify Vinyl Backspin actually reverses deck position!
         val posBefore = engine.deckA.positionFrames
         engine.deckA.triggerBackspin(durationMs = 500)
         val tmpL = FloatArray(512)
